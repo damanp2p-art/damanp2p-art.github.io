@@ -24,9 +24,8 @@ const FIREBASE_CONFIG = {
   appId: "1:76821040266:web:c79583aefa663084f6b173"
 };
 
-// ⚠️ استبدل هذا برابط الـWorker الخاص بك من Cloudflare Workers
-const WORKER_URL = "https://daman-api.YOUR-SUBDOMAIN.workers.dev";
 
+const WORKER_URL = "https://daman-api.damanp2p.workers.dev/"
 const VERSION = "1.6.3";
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const IMG_RE = /^https:\/\/[a-z0-9-]+\.ibb\.co\/[A-Za-z0-9_\-/.]+$/i;
