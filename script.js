@@ -5,7 +5,7 @@
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import {
-  getAuth, GoogleAuthProvider, signInWithPopup,
+  getAuth, GoogleAuthProvider, signInWithRedirect, getRedirectResult,
   onAuthStateChanged, signOut
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import {
@@ -14,7 +14,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 
 /* ═══════════════════════════════════════════════════════════════
-   1) CONFIG — عدّل WORKER_URL فقط
+   1) CONFIG
    ═══════════════════════════════════════════════════════════════ */
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyCmhd2_F0YPz5gMhaUo59iz16WBKwlXm58",
@@ -24,8 +24,8 @@ const FIREBASE_CONFIG = {
   appId: "1:76821040266:web:c79583aefa663084f6b173"
 };
 
+const WORKER_URL = "https://daman-api.damanp2p.workers.dev";
 
-const WORKER_URL = "https://daman-api.damanp2p.workers.dev/"
 const VERSION = "1.6.3";
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const IMG_RE = /^https:\/\/[a-z0-9-]+\.ibb\.co\/[A-Za-z0-9_\-/.]+$/i;
@@ -43,8 +43,8 @@ const R = (p) => ref(db, p);
    3) State
    ═══════════════════════════════════════════════════════════════ */
 const state = {
-  user: null,            // Firebase auth user
-  profile: null,         // users/{uid} snapshot
+  user: null,
+  profile: null,
   settings: {},
   route: { name: "feed", param: null },
   unsubs: [],
@@ -383,7 +383,6 @@ async function ensureUserRecord(user) {
   const uref = R("users/" + user.uid);
   const snap = await get(uref);
   if (snap.exists()) {
-    // تحديث آخر ظهور (الحقل مسموح بالكتابة للمستخدم نفسه حسب قواعدنا النهائية)
     update(uref, {
       lastSeen: Date.now(),
       deviceInfo: navigator.userAgent.slice(0, 120)
@@ -406,13 +405,11 @@ function subscribeProfile(uid) {
   state.profileUnsub = onValue(R("users/" + uid), (snap) => {
     state.profile = snap.val() || null;
     updateHeaderBalance();
-    // إن كنا في شاشة الحساب أو المحفظة، أعد الرسم
     if (state.route.name === "me" || state.route.name === "wallet") render();
   });
 }
 
 function subscribeUserBadges(uid) {
-  // الإشعارات
   if (state.notifUnsub) state.notifUnsub();
   state.notifUnsub = onValue(query(R("notifications/" + uid), limitToLast(40)), (snap) => {
     const list = Object.values(snap.val() || {});
@@ -428,7 +425,6 @@ function subscribeUserBadges(uid) {
     }
   });
 
-  // الدردشات
   if (state.chatsUnsub) state.chatsUnsub();
   state.chatsUnsub = onValue(R("user_chats/" + uid), (snap) => {
     const map = snap.val() || {};
@@ -561,9 +557,6 @@ async function render() {
   if (!appEl) return;
 
   if (!state.user) {
-    if (state.route.name !== "feed" && state.route.name !== "post") {
-      // اسمح بالتصفح كزائر للسوق فقط
-    }
     if (["feed", "post"].includes(state.route.name)) {
       setActiveNav("feed");
       return renderFeed(appEl, true);
@@ -571,7 +564,6 @@ async function render() {
     return renderAuth(appEl);
   }
 
-  // موقوف
   if (state.profile && state.profile.suspended) {
     setActiveNav("");
     appEl.innerHTML = `
@@ -685,7 +677,6 @@ async function renderFeed(root, guest) {
     });
   }
 
-  // Listen to posts (limitToLast 150)
   const unsub = onValue(query(R("posts"), limitToLast(150)), (snap) => {
     const map = snap.val() || {};
     state.postsCache = Object.entries(map)
@@ -895,7 +886,6 @@ async function renderPostDetail(root, postId) {
         </div>`}
       </div>`;
 
-    // gallery
     root.querySelectorAll("[data-gallery]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const dir = Number(btn.dataset.gallery);
@@ -951,10 +941,6 @@ async function renderAddPost(root) {
   const games = Array.isArray(state.settings.games) && state.settings.games.length
     ? state.settings.games : ALLOWED_GAMES_FALLBACK;
   const servers = Array.isArray(state.settings.servers) ? state.settings.servers : [];
-
-  if (!state.profile || !state.profile.verified) {
-    // لا نمنع النشر، لكن ننبّه أن الإعلان قد يُراجع
-  }
 
   root.innerHTML = `
     <div class="card">
@@ -1178,7 +1164,6 @@ async function renderChat(root, chatId) {
 
     root.querySelector('[data-action="back-chats"]')?.addEventListener("click", () => navigate("chats"));
 
-    // mark read
     api("/mark-read", { chatId }).catch(() => {});
 
     let currentMessages = [];
@@ -1190,12 +1175,10 @@ async function renderChat(root, chatId) {
       if (!isBuyer) return;
       if (buyerKeyRecord) return;
       buyerKeyRecord = await ensureBuyerKey(chatId, uid);
-      // هل نشرت المفتاح مسبقاً؟
       const hasKeyMsg = currentMessages.some(
         (m) => m.senderId === uid && typeof m.text === "string" && m.text.startsWith("DMNKEY1:")
       );
       if (!hasKeyMsg) {
-        // إن كانت الصفقة في held أو delivered أو لا توجد صفقة بعد
         const dealStatus = currentDeal?.status || "pre";
         if (["held", "delivered", "pre"].includes(dealStatus)) {
           try {
@@ -1205,7 +1188,6 @@ async function renderChat(root, chatId) {
       }
     }
 
-    // Messages listener
     const msgUnsub = onValue(
       query(R(`chats/${chatId}/messages`), limitToLast(200)),
       async (snap) => {
@@ -1219,7 +1201,6 @@ async function renderChat(root, chatId) {
     );
     state.currentChatUnsubs.push(msgUnsub);
 
-    // Deal listener
     if (chat.dealId) {
       const dealUnsub = onValue(R("deals/" + chat.dealId), (snap) => {
         currentDeal = snap.val();
@@ -1237,6 +1218,8 @@ async function renderChat(root, chatId) {
       if (!state.user) return Promise.reject(new Error("غير مسجل"));
       const mref = push(R(`chats/${chatId}/messages`));
       const now = Date.now();
+      const other = isBuyer ? chat.sellerId : chat.buyerId;
+
       const updates = {
         [`chats/${chatId}/messages/${mref.key}`]: {
           text: String(text).slice(0, 4000),
@@ -1245,18 +1228,20 @@ async function renderChat(root, chatId) {
           type
         },
         [`chats/${chatId}/adminRead`]: false,
-        [`user_chats/${uid}/${chatId}/lastAt`]: now,
-        [`user_chats/${chatId === "" ? "" : chat.buyerId}/${chatId}/lastAt`]: now,
-        [`user_chats/${chat.sellerId}/${chatId}/lastAt`]: now,
+        [`user_chats/${chat.buyerId}/${chatId}/lastAt`]: now,
         [`user_chats/${chat.buyerId}/${chatId}/lastMessage`]: type === "image" ? "📷 صورة" : String(text).slice(0, 80),
+        [`user_chats/${chat.sellerId}/${chatId}/lastAt`]: now,
         [`user_chats/${chat.sellerId}/${chatId}/lastMessage`]: type === "image" ? "📷 صورة" : String(text).slice(0, 80)
       };
-      // زيادة unread للطرف الآخر
-      const other = isBuyer ? chat.sellerId : chat.buyerId;
-      return get(R(`user_chats/${other}/${chatId}/unread`)).then((snap) => {
-        updates[`user_chats/${other}/${chatId}/unread`] = Number(snap.val() || 0) + 1;
-        return update(ref(db), updates);
-      });
+
+      return get(R(`user_chats/${other}/${chatId}/unread`))
+        .then((snap) => {
+          updates[`user_chats/${other}/${chatId}/unread`] = Number(snap.val() || 0) + 1;
+        })
+        .catch(() => {
+          updates[`user_chats/${other}/${chatId}/unread`] = 1;
+        })
+        .then(() => update(ref(db), updates));
     }
 
     function drawMessages() {
@@ -1450,7 +1435,6 @@ async function renderChat(root, chatId) {
         b.addEventListener("click", () => openDisputeModal()));
       bar.querySelector('[data-action="rate-deal"]')?.addEventListener("click", () => openRateModal());
 
-      // live countdowns
       if (state.chatTimer) clearInterval(state.chatTimer);
       state.chatTimer = setInterval(() => {
         document.querySelectorAll("[data-timer]").forEach((el) => {
@@ -1577,7 +1561,6 @@ async function renderChat(root, chatId) {
       });
     }
 
-    // Input events
     $("chat-send")?.addEventListener("click", async () => {
       const inp = $("chat-input");
       const txt = inp?.value.trim();
@@ -1690,7 +1673,6 @@ async function renderWallet(root) {
     } catch (e) { if (window.Swal) Swal.close(); alertErr(e.message); }
   });
 
-  // Ledger
   const unsub = onValue(query(R("ledger/" + state.user.uid), limitToLast(60)), (snap) => {
     const list = Object.values(snap.val() || {}).sort((a, b) => (b.at || 0) - (a.at || 0));
     const el = $("tx-list");
@@ -2011,7 +1993,6 @@ async function showNotificationsSheet() {
       </div>` : `<p style="color:var(--text-3)">لا توجد إشعارات.</p>`,
     showConfirmButton: false, showCloseButton: true, width: "92%"
   });
-  // mark all as read
   try {
     const upd = {};
     list.filter((n) => !n.read).forEach((n) => { upd["notifications/" + state.user.uid + "/" + n.id + "/read"] = true; });
@@ -2021,21 +2002,14 @@ async function showNotificationsSheet() {
 
 async function showMyPostsSheet() {
   if (!window.Swal) return;
-  const snap = await get(query(R("posts"), orderByChild("sellerId"), limitToLast(100)));
-  // ملاحظة: قد لا يدعم RTDB الاستعلام بدون فهرس؛ إن فشل نقرأ الكل أو نعرض رسالة
-  try {
-    const all = snap.val() || {};
-    const list = Object.entries(all).map(([id, p]) => ({ id, ...p }))
-      .filter((p) => p.sellerId === state.user.uid)
-      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-    Swal.fire({
-      title: "إعلاناتي",
-      html: list.length ? `<div style="text-align:right;direction:rtl;max-height:60vh;overflow-y:auto">
-        ${list.map((p) => `<div class="card" style="padding:10px;margin-bottom:6px"><b>${esc(p.game || "")}</b> — ${fmtSDG(p.price || 0)} <span class="badge badge-neutral">${esc(p.status || "")}</span></div>`).join("")}
-      </div>` : `<p>لا توجد إعلانات.</p>`,
-      showConfirmButton: false, showCloseButton: true, width: "92%"
-    });
-  } catch { alertErr("تعذر تحميل الإعلانات"); }
+  const list = state.postsCache.filter((p) => p.sellerId === state.user.uid);
+  Swal.fire({
+    title: "إعلاناتي",
+    html: list.length ? `<div style="text-align:right;direction:rtl;max-height:60vh;overflow-y:auto">
+      ${list.map((p) => `<div class="card" style="padding:10px;margin-bottom:6px"><b>${esc(p.game || "")}</b> — ${fmtSDG(p.price || 0)} <span class="badge badge-neutral">${esc(p.status || "")}</span></div>`).join("")}
+    </div>` : `<p>لا توجد إعلانات.</p>`,
+    showConfirmButton: false, showCloseButton: true, width: "92%"
+  });
 }
 
 async function showFavoritesSheet() {
@@ -2062,7 +2036,7 @@ async function showFavoritesSheet() {
 }
 
 /* ═══════════════════════════════════════════════════════════════
-   20) Global event delegation (CSP-safe)
+   20) Global event delegation
    ═══════════════════════════════════════════════════════════════ */
 document.addEventListener("click", async (e) => {
   const t = e.target.closest("[data-action]");
@@ -2073,9 +2047,8 @@ document.addEventListener("click", async (e) => {
     try {
       const provider = new GoogleAuthProvider();
       provider.setCustomParameters({ prompt: "select_account" });
-      await signInWithPopup(auth, provider);
+      await signInWithRedirect(auth, provider);
     } catch (err) {
-      if (err.code === "auth/popup-closed-by-user") return;
       alertErr("تعذر تسجيل الدخول: " + (err.message || err.code));
     }
     return;
@@ -2165,12 +2138,17 @@ function boot() {
 
   if ("serviceWorker" in navigator) {
     window.addEventListener("load", () => {
-      navigator.serviceWorker.register("/sw.js").catch(() => {});
+      navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" }).catch(() => {});
     });
   }
 
-  // تحميل الإعدادات الأولية للزائر أيضاً
   loadSettings().catch(() => {});
+
+  getRedirectResult(auth).catch((err) => {
+    if (err && err.code && err.code !== "auth/no-auth-event") {
+      alertErr("تعذر إكمال الدخول: " + (err.message || err.code));
+    }
+  });
 
   onAuthStateChanged(auth, async (user) => {
     if (state.profileUnsub) { state.profileUnsub(); state.profileUnsub = null; }
