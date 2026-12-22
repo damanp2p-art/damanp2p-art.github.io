@@ -1,9 +1,7 @@
-/* DAMAN P2P • Service Worker
-   Version: daman-p2p-v1.6.3
-   Strategy: network-first for HTML, cache-first for static.
-   Never caches POST or API responses. */
+/* DAMAN P2P • Service Worker v1.6.4
+   Network-first for HTML and JS so updates are picked up immediately. */
 
-const CACHE = "daman-p2p-v1.6.3";
+const CACHE = "daman-p2p-v1.6.4";
 const CORE_ASSETS = [
   "/",
   "/index.html",
@@ -46,7 +44,10 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin) return;
 
   const accept = req.headers.get("accept") || "";
-  if (accept.includes("text/html")) {
+  const isHtml = accept.includes("text/html");
+  const isJs = url.pathname.endsWith(".js") || url.pathname.endsWith(".css");
+
+  if (isHtml || isJs) {
     event.respondWith(
       fetch(req).then((res) => {
         if (res && res.ok) {
@@ -54,7 +55,7 @@ self.addEventListener("fetch", (event) => {
           caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => {});
         }
         return res;
-      }).catch(() => caches.match(req).then((c) => c || caches.match("/index.html")))
+      }).catch(() => caches.match(req).then((c) => c || (isHtml ? caches.match("/index.html") : undefined)))
     );
     return;
   }
