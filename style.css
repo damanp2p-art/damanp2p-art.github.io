@@ -1002,3 +1002,16 @@ label { display: block; font-size: 12px; font-weight: 800; color: var(--text-2);
     transition-duration: 0.001ms !important;
   }
 }
+
+/* ═══ Additions required by script.js ═══ */
+.post-card { display: block; width: 100%; position: relative; }
+.post-detail-gallery > .empty-state { height: 100%; }
+.gallery-nav { position: absolute; top: 50%; transform: translateY(-50%); width: 36px; height: 36px; border-radius: 50%; background: rgba(0,0,0,0.65); color: #fff; z-index: 2; }
+.gallery-nav.prev { right: 8px; }
+.gallery-nav.next { left: 8px; }
+.gallery-indicator { position: absolute; top: 8px; left: 8px; background: rgba(0,0,0,0.65); color: #fff; font-size: 11px; font-weight: 900; padding: 3px 9px; border-radius: 8px; }
+.msg-system, .msg-admin { display: flex; }
+.post-detail-spacer { height: 70px; }
+.fixed-buy-btn { max-width: 600px; margin: 0 auto; }
+.post-status { margin-bottom: 4px; }
+
