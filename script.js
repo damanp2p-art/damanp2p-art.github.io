@@ -1,4 +1,4 @@
-/* DAMAN P2P • v1.6.3 • Frontend core
+/* DAMAN P2P • v1.6.3 • Frontend core (dark gold UI)
    CSP-safe: no inline handlers, all user text escaped.
    E2EE: buyer ECDH P-256 key in IndexedDB; seller encrypts with AES-256-GCM.
    Sign-in: popup first (reliable on mobile), redirect fallback.
@@ -59,7 +59,10 @@ const state = {
   notifUnsub: null,
   chatsUnsub: null,
   profileUnsub: null,
-  signingIn: false
+  signingIn: false,
+  renderSeq: 0,
+  sellers: new Map(),
+  myLikes: new Set()
 };
 
 /* ═══ 4) Utils ═══ */
@@ -189,6 +192,8 @@ async function api(path, body = {}, { idem = null, method = "POST" } = {}) {
       request_in_progress: "العملية قيد التنفيذ — انتظر قليلاً",
       missing_idempotency_key: "خطأ داخلي في الطلب",
       invalid_reason: "السبب قصير جداً",
+      cannot_follow_self: "لا يمكنك متابعة نفسك",
+      post_not_found: "الإعلان غير موجود",
       not_eligible: "هذا الكود غير مخصص لحسابك",
       cannot_chat_self: "لا يمكنك مراسلة إعلانك",
       upload_too_large: "الصورة كبيرة جداً",
@@ -510,6 +515,7 @@ function renderTicker() {
 
 async function render() {
   clearLive();
+  state.renderSeq++;
   applyThemeIcon();
   const appEl = $("app");
   if (!appEl) return;
@@ -542,6 +548,7 @@ async function render() {
     case "chat": setActiveNav("chats"); return renderChat(appEl, state.route.param);
     case "wallet": setActiveNav("wallet"); return renderWallet(appEl);
     case "me": setActiveNav("me"); return renderMe(appEl);
+    case "user": setActiveNav(""); return renderProfile(appEl, state.route.param);
     default: navigate("feed");
   }
 }
@@ -571,6 +578,118 @@ function renderAuth(root) {
     </div>`;
 }
 
+/* ═══ Sellers, trust, likes ═══ */
+async function getSeller(uid) {
+  if (!isId(uid)) return {};
+  const hit = state.sellers.get(uid);
+  if (hit && Date.now() - hit.at < 60000) return hit.data;
+  let data = {};
+  try { data = (await get(R("users/" + uid))).val() || {}; }
+  catch (e) { console.warn("[DAMAN] seller read failed:", e.message); }
+  state.sellers.set(uid, { data, at: Date.now() });
+  return data;
+}
+
+/* نسبة الثقة: 50 أساس + 10 للتوثيق + نقطتان لكل صفقة (حتى 20) + التقييم (±20) - 15 لكل تحذير */
+function trustScore(u) {
+  let s = 50;
+  if (u.verified) s += 10;
+  s += Math.min(20, Number(u.completedDeals || 0) * 2);
+  if (Number(u.ratingCount) > 0) s += (Number(u.ratingAvg || 0) - 3) * 10;
+  s -= Number(u.strikes || 0) * 15;
+  return Math.max(0, Math.min(100, Math.round(s)));
+}
+
+const isProUser = (u) => Number(u?.proUntil || 0) > Date.now();
+const photosOf = (p) => Object.values(p.photos || {}).filter(safeImg);
+
+function avatarHtml(u, name) {
+  const photo = safeImg(u?.photo);
+  return photo ? `<img src="${esc(photo)}" alt="">` : esc((name || "؟").charAt(0));
+}
+
+async function loadMyLikes() {
+  if (!state.user) { state.myLikes = new Set(); return; }
+  try { state.myLikes = new Set((await api("/my-likes")).ids || []); }
+  catch (e) { console.warn("[DAMAN] likes load failed:", e.message); }
+}
+
+async function toggleLike(postId) {
+  if (!state.user) { toast("سجّل الدخول أولاً", "info"); return; }
+  try {
+    const res = await api("/like", { postId });
+    if (res.liked) state.myLikes.add(postId); else state.myLikes.delete(postId);
+    const cached = state.postsCache.find((p) => p.id === postId);
+    if (cached) cached.likes = res.count;
+    document.querySelectorAll("[data-like]").forEach((b) => {
+      if (b.dataset.like !== postId) return;
+      b.classList.toggle("liked", res.liked);
+      b.innerHTML = likeInner(res.liked, res.count);
+    });
+  } catch (e) { alertErr(e.message); }
+}
+
+function likeInner(liked, count) {
+  return `<i class="fa-${liked ? "solid" : "regular"} fa-heart"></i>${Number(count) > 0 ? " " + Number(count) : ""}`;
+}
+
+/* ═══ Post card ═══ */
+function postCardHtml(p, showStatus = false) {
+  const photos = photosOf(p);
+  const seller = state.sellers.get(p.sellerId)?.data;
+  const vip = p.sellerIsPro === true || p.featured === true;
+  const liked = state.myLikes.has(p.id);
+  const media = !photos.length
+    ? `<div class="empty-state" style="height:100%;padding:0"><i class="fa-regular fa-image"></i></div>`
+    : photos.length === 1
+      ? `<img src="${esc(photos[0])}" alt="${esc(p.game || "")}" loading="lazy" decoding="async">`
+      : `<div class="post-photos-grid">${photos.slice(0, 2).map((u) => `<img src="${esc(u)}" alt="${esc(p.game || "")}" loading="lazy" decoding="async">`).join("")}</div>`;
+  const statusLabel = { pending: "قيد المراجعة", active: "نشط", sold: "مباع", deleted: "مرفوض" }[p.status] || p.status;
+  return `
+    <article class="post-card ${vip ? "vip" : ""}" data-post-id="${esc(p.id)}" role="button" tabindex="0">
+      <div class="post-photos">
+        ${media}
+        ${photos.length > 1 ? `<div class="post-photos-count"><i class="fa-solid fa-images"></i> معاينة الكل (${photos.length})</div>` : ""}
+        <div class="post-badges-top">
+          ${vip ? `<span class="badge badge-gold"><i class="fa-solid fa-crown"></i> VIP</span>` : ""}
+          ${showStatus ? `<span class="badge badge-neutral" style="background:#000">${esc(statusLabel || "")}</span>` : ""}
+        </div>
+      </div>
+      <div class="post-body">
+        <div class="post-row">
+          <div class="post-game">${esc(p.game || "")}</div>
+          <div class="post-server-tags">${p.server ? `<span class="post-server-tag">${esc(p.server)}</span>` : ""}</div>
+        </div>
+        <div class="post-price-row">
+          <div class="post-price">${Number(p.price || 0).toLocaleString("ar-EG")} <small>ج</small></div>
+          <div class="post-icon-btns">
+            <button type="button" class="post-icon-btn ${liked ? "liked" : ""}" data-like="${esc(p.id)}" aria-label="إعجاب" style="width:auto;min-width:32px;padding:0 8px">${likeInner(liked, p.likes)}</button>
+          </div>
+        </div>
+        <div class="post-views"><i class="fa-solid fa-eye"></i> ${Number(p.views || 0)} مشاهدة • ${timeAgo(p.createdAt)}</div>
+        <div class="post-seller-row">
+          <div class="post-seller">
+            <div class="post-seller-avatar">${avatarHtml(seller, p.sellerName)}</div>
+            <span class="post-seller-name">${esc(p.sellerName || "بائع")}</span>
+          </div>
+          ${seller && Object.keys(seller).length ? `<span class="post-trust"><i class="fa-solid fa-star"></i> ${trustScore(seller)}% ثقة</span>` : ""}
+        </div>
+      </div>
+    </article>`;
+}
+
+function bindCards(box) {
+  box.querySelectorAll("[data-post-id].post-card").forEach((el) => {
+    const open = () => navigate("post", el.dataset.postId);
+    el.addEventListener("click", (e) => {
+      const like = e.target.closest("[data-like]");
+      if (like) return toggleLike(like.dataset.like);
+      open();
+    });
+    el.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target === el) open(); });
+  });
+}
+
 /* ═══ 13) Feed ═══ */
 function seededRandom(seed) {
   let s = seed >>> 0;
@@ -585,7 +704,13 @@ function seededRandom(seed) {
 async function renderFeed(root, guest) {
   setActiveNav("feed");
   root.innerHTML = `
-    <div class="vip-slider hidden" id="vip-slider"></div>
+    <section class="vip-slider-wrap hidden" id="vip-wrap">
+      <div class="vip-header">
+        <div class="vip-header-title"><i class="fa-solid fa-crown"></i> حسابات VIP المميزة</div>
+        <div class="vip-header-sub">تتجدد كل 6 ساعات</div>
+      </div>
+      <div class="vip-slider" id="vip-slider"></div>
+    </section>
     <div class="search-bar">
       <input type="search" id="feed-search" placeholder="ابحث عن لعبة أو وصف..." value="${esc(state.feedFilter.q)}" aria-label="بحث">
       <select id="feed-sort" style="width:auto;min-width:110px;margin:0" aria-label="ترتيب">
@@ -615,7 +740,9 @@ async function renderFeed(root, guest) {
     paintFeed();
   });
 
-  await loadSettings();
+  const seq = state.renderSeq;
+  await Promise.all([loadSettings(), loadMyLikes()]);
+  if (seq !== state.renderSeq) return;
   const games = Array.isArray(state.settings.games) && state.settings.games.length
     ? state.settings.games : ALLOWED_GAMES_FALLBACK;
 
@@ -642,6 +769,9 @@ async function renderFeed(root, guest) {
       .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
     paintFeed();
     paintVipSlider();
+    // جلب بيانات البائعين ثم إعادة الرسم لإظهار نسبة الثقة والصور
+    const ids = [...new Set(state.postsCache.slice(0, 60).map((p) => p.sellerId))];
+    Promise.all(ids.map(getSeller)).then(() => { if (seq === state.renderSeq) paintFeed(); });
   });
   state.unsubs.push(unsub);
 }
@@ -674,83 +804,44 @@ function paintFeed() {
     return;
   }
 
-  grid.innerHTML = list.slice(0, 60).map((p) => {
-    const img = safeImg((p.photos && Object.values(p.photos)[0]) || "");
-    const pro = p.sellerIsPro === true || p.featured === true;
-    return `
-      <button type="button" class="post-card" data-post-id="${esc(p.id)}">
-        <div class="post-thumb">
-          ${img ? `<img src="${esc(img)}" alt="${esc(p.game || "")}" loading="lazy" decoding="async">` : `<div class="empty-state" style="padding:30px"><i class="fa-regular fa-image"></i></div>`}
-          <span class="post-tag">${esc(p.game || "")}</span>
-          ${pro ? `<span class="post-featured"><i class="fa-solid fa-crown"></i> VIP</span>` : ""}
-        </div>
-        <div class="post-body">
-          <div class="post-game">${esc(p.game || "")}</div>
-          <div class="post-server">${esc(p.server || "—")}</div>
-          <div class="post-price">${fmtSDG(p.price || 0)}</div>
-          <div class="post-meta">
-            <i class="fa-solid fa-user"></i>
-            <span class="truncate">${esc(p.sellerName || "بائع")}</span>
-          </div>
-        </div>
-      </button>`;
-  }).join("");
-
-  grid.querySelectorAll("[data-post-id]").forEach((el) => {
-    el.addEventListener("click", () => navigate("post", el.dataset.postId));
-  });
+  grid.innerHTML = list.slice(0, 60).map((p) => postCardHtml(p)).join("");
+  bindCards(grid);
 }
 
 function paintVipSlider() {
-  const el = $("vip-slider");
-  if (!el) return;
+  const wrap = $("vip-wrap"), el = $("vip-slider");
+  if (!wrap || !el) return;
   const window6h = Math.floor(Date.now() / (6 * 3600 * 1000));
-  const vipPool = state.postsCache.filter((p) => p.sellerIsPro === true || p.featured === true);
-  if (vipPool.length === 0) { el.classList.add("hidden"); return; }
-  const rnd = seededRandom(window6h * 2654435761);
-  const shuffled = vipPool.slice().sort(() => rnd() - 0.5);
-  state.vipPosts = shuffled.slice(0, 5);
-  state.vipIndex = 0;
-  el.classList.remove("hidden");
-  drawVipSlide();
-  if (state.vipTimer) clearInterval(state.vipTimer);
-  state.vipTimer = setInterval(() => {
-    state.vipIndex = (state.vipIndex + 1) % state.vipPosts.length;
-    drawVipSlide();
-  }, 5000);
-}
-
-function drawVipSlide() {
-  const el = $("vip-slider");
-  if (!el || !state.vipPosts.length) return;
-  const p = state.vipPosts[state.vipIndex];
-  const img = safeImg((p.photos && Object.values(p.photos)[0]) || "");
-  el.innerHTML = `
-    <span class="vip-badge"><i class="fa-solid fa-crown"></i> VIP</span>
-    <div class="vip-slide" data-post-id="${esc(p.id)}" role="button" tabindex="0">
-      ${img ? `<img src="${esc(img)}" alt="${esc(p.game || "")}" loading="lazy">` : ""}
-      <div class="vip-info">
-        <h3>${esc(p.game || "")} — ${esc(p.server || "")}</h3>
-        <p class="truncate">${esc(p.desc || "")}</p>
-        <div class="vip-price">${fmtSDG(p.price || 0)}</div>
-      </div>
-    </div>
-    <div class="vip-dots">
-      ${state.vipPosts.map((_, i) => `<button type="button" class="vip-dot ${i === state.vipIndex ? "active" : ""}" data-vip-dot="${i}" aria-label="شريحة ${i + 1}"></button>`).join("")}
-    </div>`;
-  el.querySelector(".vip-slide")?.addEventListener("click", () => navigate("post", p.id));
-  el.querySelectorAll("[data-vip-dot]").forEach((dot) => {
-    dot.addEventListener("click", () => {
-      state.vipIndex = Number(dot.dataset.vipDot);
-      drawVipSlide();
-    });
-  });
+  const pool = state.postsCache.filter((p) => p.sellerIsPro === true || p.featured === true);
+  wrap.classList.toggle("hidden", !pool.length);
+  const rnd = seededRandom(Math.imul(window6h, 2654435761));
+  const list = pool.slice();
+  for (let i = list.length - 1; i > 0; i--) {
+    const k = Math.floor(rnd() * (i + 1));
+    [list[i], list[k]] = [list[k], list[i]];
+  }
+  el.innerHTML = list.slice(0, 4).map((p) => {
+    const img = photosOf(p)[0];
+    return `
+      <button type="button" class="vip-slide" data-vip-id="${esc(p.id)}">
+        <div class="vip-slide-img">
+          ${img ? `<img src="${esc(img)}" alt="${esc(p.game || "")}" loading="lazy">` : ""}
+          <span class="vip-slide-badge-top"><i class="fa-solid fa-crown"></i> VIP</span>
+        </div>
+        <div class="vip-slide-body">
+          <div class="vip-slide-game">${esc(p.game || "")}${p.server ? " • " + esc(p.server) : ""}</div>
+          <div class="vip-slide-price">${fmtSDG(p.price || 0)}</div>
+        </div>
+      </button>`;
+  }).join("");
+  el.querySelectorAll("[data-vip-id]").forEach((b) => b.addEventListener("click", () => navigate("post", b.dataset.vipId)));
 }
 
 /* ═══ 14) Post Detail ═══ */
 async function renderPostDetail(root, postId) {
   if (!isId(postId)) return navigate("feed");
   root.innerHTML = `<div class="spinner"></div>`;
+  const seq = state.renderSeq;
   try {
     const snap = await get(R("posts/" + postId));
     const post = snap.val();
@@ -762,14 +853,19 @@ async function renderPostDetail(root, postId) {
     state.galleryIndex = 0;
 
     const photos = Object.values(post.photos || {}).filter(safeImg);
-    const seller = (await get(R("users/" + post.sellerId))).val() || {};
+    const seller = await getSeller(post.sellerId);
+    await loadMyLikes();
     const isOwner = state.user && state.user.uid === post.sellerId;
     const isFav = state.user ? (await get(R("favorites/" + state.user.uid + "/" + postId))).val() === true : false;
-    const sellerPro = seller.proUntil && seller.proUntil > Date.now();
+    const sellerPro = isProUser(seller);
+    const vip = post.sellerIsPro === true || post.featured === true;
+    const liked = state.myLikes.has(postId);
+    if (seq !== state.renderSeq) return;
     const rating = Number(seller.ratingAvg || 0).toFixed(1);
 
     root.innerHTML = `
-      <div class="card">
+      <button type="button" class="post-detail-back" data-action="go-feed"><i class="fa-solid fa-arrow-right"></i> رجوع</button>
+      <div class="post-detail-card ${vip ? "gold-bordered" : ""}">
         <div class="post-detail-gallery" id="gallery">
           ${photos.length ? `<img src="${esc(photos[0])}" alt="${esc(post.game || "")}" id="gallery-img">` : `<div class="empty-state"><i class="fa-regular fa-image"></i></div>`}
           ${photos.length > 1 ? `
@@ -777,52 +873,58 @@ async function renderPostDetail(root, postId) {
             <button type="button" class="gallery-nav next" data-gallery="1" aria-label="التالي"><i class="fa-solid fa-chevron-left"></i></button>
             <span class="gallery-indicator" id="gallery-ind">1 / ${photos.length}</span>` : ""}
         </div>
-        <div class="post-detail-header">
-          <div>
-            <h1 class="post-detail-title">${esc(post.game || "")}</h1>
-            <div class="text-muted" style="font-size:12px;font-weight:700">${esc(post.server || "—")} • ${timeAgo(post.createdAt)}</div>
-          </div>
-          <div class="post-detail-price">${fmtSDG(post.price || 0)}</div>
+        <h1 class="post-detail-title">${esc(post.game || "")}</h1>
+        <div class="post-detail-price">${Number(post.price || 0).toLocaleString("ar-EG")} <small>ج</small></div>
+        <div class="post-detail-meta">
+          ${vip ? `<span class="badge badge-gold"><i class="fa-solid fa-crown"></i> VIP</span>` : ""}
+          ${post.server ? `<span class="badge badge-neutral">${esc(post.server)}</span>` : ""}
+          <span class="post-views" style="margin:0"><i class="fa-solid fa-eye"></i> ${Number(post.views || 0)} • ${timeAgo(post.createdAt)}</span>
         </div>
         <div class="post-detail-desc">${esc(post.desc || "")}</div>
+        <div class="guarantee-box">
+          <div class="guarantee-box-icon"><i class="fa-solid fa-shield-halved"></i></div>
+          <div class="guarantee-box-content">
+            <div class="guarantee-box-title">ضمان DAMAN</div>
+            <div class="guarantee-box-text">يُحجز المبلغ في المنصة ولا يصل للبائع إلا بعد تأكيد الاستلام، أو تلقائياً بعد انقضاء المهلة من فتح البيانات دون نزاع.</div>
+          </div>
+        </div>
         <div class="safety-note">
-          <i class="fa-solid fa-shield-halved"></i>
-          <div>تأكد من الحساب قبل إتمام الدفع. لا تدفع ولا تتواصل خارج المنصة أبداً.</div>
+          <i class="fa-solid fa-triangle-exclamation"></i>
+          <div>تأكد من الحساب قبل تأكيد الاستلام. لا تدفع ولا تتواصل خارج المنصة أبداً.</div>
         </div>
         <button type="button" class="seller-card" data-seller-id="${esc(post.sellerId)}">
-          <div class="seller-avatar">${esc((post.sellerName || "؟").charAt(0))}</div>
+          <div class="seller-avatar">${avatarHtml(seller, post.sellerName)}</div>
           <div class="seller-info">
             <div class="seller-name">
               ${esc(post.sellerName || "بائع")}
               ${seller.verified ? `<i class="fa-solid fa-circle-check" style="color:var(--success)"></i>` : ""}
               ${sellerPro ? `<span class="badge badge-gold"><i class="fa-solid fa-crown"></i> VIP</span>` : ""}
             </div>
-            <div class="seller-meta">⭐ ${seller.ratingCount ? rating : "—"} • ${Number(seller.completedDeals || 0)} صفقة</div>
+            <div class="seller-meta">
+              <span class="seller-trust-badge">${trustScore(seller)}% ثقة</span>
+              <span>⭐ ${seller.ratingCount ? rating : "—"} • ${Number(seller.completedDeals || 0)} صفقة</span>
+            </div>
           </div>
           <i class="fa-solid fa-chevron-left" style="color:var(--text-4)"></i>
         </button>
         ${isOwner ? `<div class="safety-note" style="background:var(--info-bg);border-color:var(--info-bd);color:var(--info-tx)"><i class="fa-solid fa-circle-info"></i><div>هذا إعلانك. الحالة: ${esc(post.status || "")}</div></div>` : `
         <div class="action-bar">
-          <button type="button" class="btn btn-primary btn-lg" data-action="buy-post" data-post-id="${esc(postId)}" ${post.status !== "active" ? "disabled" : ""}>
-            <i class="fa-solid fa-bolt"></i> شراء الآن
-          </button>
-          <button type="button" class="btn btn-ghost" data-action="chat-post" data-post-id="${esc(postId)}">
-            <i class="fa-solid fa-comment"></i> دردشة
-          </button>
+          <button type="button" class="btn btn-ghost" data-action="chat-post" data-post-id="${esc(postId)}"><i class="fa-solid fa-comment"></i> دردشة</button>
+          <button type="button" class="btn btn-ghost post-icon-like ${liked ? "liked" : ""}" data-like="${esc(postId)}" style="min-width:70px">${likeInner(liked, post.likes)}</button>
         </div>
         <div class="action-bar">
           <button type="button" class="btn btn-ghost" data-action="toggle-fav" data-post-id="${esc(postId)}">
-            <i class="fa-${isFav ? "solid" : "regular"} fa-heart" style="color:${isFav ? "var(--danger)" : "inherit"}"></i>
-            ${isFav ? "في المفضلة" : "مفضلة"}
+            <i class="fa-${isFav ? "solid" : "regular"} fa-bookmark"></i> ${isFav ? "محفوظ" : "حفظ"}
           </button>
-          <button type="button" class="btn btn-ghost" data-action="share-post" data-post-id="${esc(postId)}">
-            <i class="fa-solid fa-share-nodes"></i> مشاركة
-          </button>
-          <button type="button" class="btn btn-ghost" data-action="report-post" data-post-id="${esc(postId)}">
-            <i class="fa-solid fa-flag"></i> إبلاغ
-          </button>
+          <button type="button" class="btn btn-ghost" data-action="share-post" data-post-id="${esc(postId)}"><i class="fa-solid fa-share-nodes"></i> مشاركة</button>
+          <button type="button" class="btn btn-ghost" data-action="report-post" data-post-id="${esc(postId)}"><i class="fa-solid fa-flag"></i> إبلاغ</button>
         </div>`}
-      </div>`;
+      </div>
+      ${!isOwner && post.status === "active" ? `<div class="post-detail-spacer"></div>
+      <button type="button" class="fixed-buy-btn" data-action="buy-post" data-post-id="${esc(postId)}"><i class="fa-solid fa-bolt"></i> شراء الآن • ${fmtSDG(post.price || 0)}</button>` : ""}`;
+
+    root.querySelector("[data-like]")?.addEventListener("click", () => toggleLike(postId));
+    if (state.user && !isOwner && post.status === "active") api("/track-view", { postId }).catch(() => {});
 
     root.querySelectorAll("[data-gallery]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -839,26 +941,13 @@ async function renderPostDetail(root, postId) {
       if (window.Swal) Swal.fire({ imageUrl: photos[state.galleryIndex], showConfirmButton: false, showCloseButton: true, background: "#0a0a0a" });
     });
     root.querySelector("[data-seller-id]")?.addEventListener("click", () => {
-      showSellerSheet(post.sellerId, seller, post.sellerName);
+      if (!state.user) return toast("سجّل الدخول أولاً", "info");
+      navigate("user", post.sellerId);
     });
     root.querySelector('[data-action="go-feed"]')?.addEventListener("click", () => navigate("feed"));
   } catch (e) {
     root.innerHTML = `<div class="empty-state"><i class="fa-solid fa-triangle-exclamation"></i><h3>تعذر تحميل الإعلان</h3><p>${esc(e.message)}</p></div>`;
   }
-}
-
-function showSellerSheet(uid, seller, fallbackName) {
-  if (!window.Swal) return;
-  Swal.fire({
-    title: esc(seller.name || fallbackName || "البائع"),
-    html: `<div style="text-align:right;direction:rtl">
-        <p style="font-weight:800;margin-bottom:6px">⭐ ${seller.ratingCount ? Number(seller.ratingAvg).toFixed(1) + " (" + seller.ratingCount + " تقييم)" : "لا تقييمات"}</p>
-        <p style="font-weight:800;margin-bottom:6px">✅ ${Number(seller.completedDeals || 0)} صفقة مكتملة</p>
-        ${seller.verified ? `<p style="color:var(--success-tx);font-weight:800">حساب موثّق</p>` : ""}
-        ${seller.bio ? `<p style="margin-top:8px;color:var(--text-3);font-size:12px">${esc(seller.bio)}</p>` : ""}
-      </div>`,
-    confirmButtonText: "إغلاق"
-  });
 }
 
 /* ═══ 15) Add Post ═══ */
@@ -1519,60 +1608,123 @@ async function renderWithdrawForm(root) {
   });
 }
 
-/* ═══ 19) Profile / Me ═══ */
+/* ═══ 19) Profile ═══ */
 function renderMe(root) {
   if (!state.user) return navigate("feed");
   setActiveNav("me");
-  const p = state.profile || {};
-  const isPro = p.proUntil && p.proUntil > Date.now();
-  const proUntilText = isPro ? new Date(p.proUntil).toLocaleDateString("ar-EG") : null;
+  return renderProfile(root, state.user.uid);
+}
 
-  root.innerHTML = `
-    <div class="profile-header">
-      <div class="profile-avatar">${esc((p.name || "؟").charAt(0))}</div>
-      <div class="profile-info">
-        <div class="profile-name">
-          ${esc(p.name || "مستخدم")}
-          ${p.verified ? `<i class="fa-solid fa-circle-check" style="color:var(--success)"></i>` : ""}
-          ${isPro ? `<span class="badge badge-gold"><i class="fa-solid fa-crown"></i> VIP</span>` : ""}
+async function renderProfile(root, uid) {
+  if (!isId(uid)) return navigate("feed");
+  const seq = state.renderSeq;
+  const own = uid === state.user.uid;
+  if (!root.querySelector(".profile-hero")) root.innerHTML = `<div class="spinner"></div>`;
+  try {
+    const [u, follow, snap] = await Promise.all([
+      own ? Promise.resolve(state.profile || {}) : getSeller(uid),
+      api("/followers-count", { uid }).catch(() => null),
+      get(query(R("posts"), limitToLast(150))),
+      loadMyLikes()
+    ]);
+    if (seq !== state.renderSeq) return;
+    if (!own && !u.name) {
+      root.innerHTML = `<div class="empty-state"><i class="fa-regular fa-user"></i><h3>المستخدم غير موجود</h3></div>`;
+      return;
+    }
+    if (!own) state.sellers.set(uid, { data: u, at: Date.now() });
+    else state.sellers.set(uid, { data: state.profile || {}, at: Date.now() });
+
+    const posts = Object.entries(snap.val() || {})
+      .map(([id, p]) => ({ id, ...p }))
+      .filter((p) => p.sellerId === uid && (own || p.status === "active"))
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    const pro = isProUser(u);
+    const followers = follow ? follow.count : Number(u.followers || 0);
+    let following = !!follow?.following;
+
+    root.innerHTML = `
+      <div class="profile-hero">
+        <div class="profile-avatar-wrap">
+          <div class="profile-avatar-lg">${avatarHtml(u, u.name)}</div>
+          ${u.verified ? `<span class="profile-verified-badge"><i class="fa-solid fa-check"></i></span>` : ""}
         </div>
-        <div class="profile-email" dir="ltr">${esc(state.user.email || "")}</div>
-        <div style="font-size:11px;color:var(--text-3);margin-top:4px;font-weight:700">⭐ ${p.ratingCount ? Number(p.ratingAvg).toFixed(1) : "—"} • ${Number(p.completedDeals || 0)} صفقة ${proUntilText ? ` • VIP حتى ${proUntilText}` : ""}</div>
+        <div class="profile-name-row">
+          <span class="profile-name">${esc(u.name || "مستخدم")}</span>
+          ${u.verified ? `<i class="fa-solid fa-circle-check profile-check-icon"></i>` : ""}
+          ${pro ? `<span class="profile-vip-badge"><i class="fa-solid fa-crown"></i> VIP</span>` : ""}
+        </div>
+        ${u.createdAt ? `<div class="profile-joined"><i class="fa-regular fa-calendar"></i> عضو منذ ${new Date(u.createdAt).toLocaleDateString("ar-EG", { year: "numeric", month: "long" })}</div>` : ""}
+        <div class="profile-stats">
+          <div class="profile-stat"><div class="profile-stat-label">متابعون</div><div class="profile-stat-value blue" id="pf-followers">${followers}</div></div>
+          <div class="profile-stat"><div class="profile-stat-label">التقييم</div>${u.ratingCount ? `<div class="profile-stat-value gold">⭐ ${Number(u.ratingAvg).toFixed(1)}</div>` : `<div class="profile-stat-value new">جديد</div>`}</div>
+          <div class="profile-stat"><div class="profile-stat-label">صفقات</div><div class="profile-stat-value">${Number(u.completedDeals || 0)}</div></div>
+        </div>
+        <div class="profile-actions" ${own ? 'style="grid-template-columns:1fr"' : ""}>
+          ${own ? "" : `<button type="button" class="profile-follow-btn" id="pf-follow"></button>`}
+          <button type="button" class="profile-trust-btn" id="pf-trust"><i class="fa-solid fa-star"></i> ${trustScore(u)}% ثقة</button>
+        </div>
+        ${u.bio ? `<div class="profile-bio">${esc(u.bio)}</div>` : ""}
       </div>
-    </div>
-    <div class="card">
-      <div class="flex gap-1">
-        <button type="button" class="btn btn-ghost flex-1" id="me-edit"><i class="fa-solid fa-user-pen"></i> تعديل</button>
-        <button type="button" class="btn btn-ghost flex-1" id="me-kyc"><i class="fa-solid fa-id-card-clip"></i> التوثيق</button>
-        <button type="button" class="btn btn-ghost flex-1" id="me-notifs"><i class="fa-solid fa-bell"></i> الإشعارات</button>
-      </div>
-      ${isPro ? "" : `<button type="button" class="btn btn-primary btn-block mt-2" id="me-upgrade"><i class="fa-solid fa-crown"></i> ترقية إلى VIP (${fmtSDG(state.settings.proPrice || 5000)})</button>`}
-    </div>
-    <div class="menu-list">
-      <button type="button" class="menu-item" id="me-my-posts"><span class="menu-icon"><i class="fa-solid fa-rectangle-list"></i></span><span>إعلاناتي</span><i class="fa-solid fa-chevron-left menu-arrow"></i></button>
-      <button type="button" class="menu-item" id="me-favs"><span class="menu-icon"><i class="fa-solid fa-heart"></i></span><span>المفضلة</span><i class="fa-solid fa-chevron-left menu-arrow"></i></button>
-      <a class="menu-item" href="kyc.html" style="text-decoration:none"><span class="menu-icon"><i class="fa-solid fa-shield-halved"></i></span><span>توثيق الهوية (KYC) — ${p.kycStatus === "approved" ? "موثق" : p.kycStatus === "pending" ? "قيد المراجعة" : "غير موثق"}</span><i class="fa-solid fa-chevron-left menu-arrow"></i></a>
-      <a class="menu-item" href="terms.html" style="text-decoration:none"><span class="menu-icon"><i class="fa-solid fa-file-contract"></i></span><span>الشروط والأحكام</span><i class="fa-solid fa-chevron-left menu-arrow"></i></a>
-      <a class="menu-item" href="privacy.html" style="text-decoration:none"><span class="menu-icon"><i class="fa-solid fa-user-shield"></i></span><span>سياسة الخصوصية</span><i class="fa-solid fa-chevron-left menu-arrow"></i></a>
-      <button type="button" class="menu-item danger" data-action="signout"><span class="menu-icon"><i class="fa-solid fa-right-from-bracket"></i></span><span>تسجيل الخروج</span></button>
-    </div>`;
+      ${own ? `
+      <div class="card">
+        <div class="flex gap-1">
+          <button type="button" class="btn btn-ghost flex-1" id="me-edit"><i class="fa-solid fa-user-pen"></i> تعديل</button>
+          <button type="button" class="btn btn-ghost flex-1" id="me-notifs"><i class="fa-solid fa-bell"></i> الإشعارات</button>
+        </div>
+        ${pro ? `<div class="text-center text-gold mt-1" style="font-size:12px;font-weight:800">VIP حتى ${new Date(u.proUntil).toLocaleDateString("ar-EG")}</div>`
+              : `<button type="button" class="btn btn-gold btn-block mt-2" id="me-upgrade"><i class="fa-solid fa-crown"></i> ترقية إلى VIP (${fmtSDG(state.settings.proPrice || 5000)})</button>`}
+      </div>` : ""}
+      <h2 class="profile-section-title"><i class="fa-solid fa-rectangle-list"></i> ${own ? "إعلاناتي" : "إعلانات البائع"} <span class="count">(${posts.length})</span></h2>
+      <div class="feed-grid" id="pf-posts">${posts.length ? posts.map((p) => postCardHtml(p, own)).join("") : `<div class="empty-state"><i class="fa-regular fa-folder-open"></i><p>لا توجد إعلانات.</p></div>`}</div>
+      ${own ? `
+      <div class="menu-list mt-2">
+        <button type="button" class="menu-item" id="me-favs"><span class="menu-icon"><i class="fa-solid fa-bookmark"></i></span><span>المحفوظات</span><i class="fa-solid fa-chevron-left menu-arrow"></i></button>
+        <a class="menu-item" href="kyc.html"><span class="menu-icon"><i class="fa-solid fa-shield-halved"></i></span><span>توثيق الهوية — ${u.kycStatus === "approved" ? "موثق" : u.kycStatus === "pending" ? "قيد المراجعة" : "غير موثق"}</span><i class="fa-solid fa-chevron-left menu-arrow"></i></a>
+        <button type="button" class="menu-item danger" data-action="signout"><span class="menu-icon"><i class="fa-solid fa-right-from-bracket"></i></span><span>تسجيل الخروج</span></button>
+      </div>` : ""}`;
 
-  $("me-edit")?.addEventListener("click", openEditProfile);
-  $("me-kyc")?.addEventListener("click", () => { location.href = "kyc.html"; });
-  $("me-notifs")?.addEventListener("click", showNotificationsSheet);
-  $("me-upgrade")?.addEventListener("click", async () => {
-    const price = Number(state.settings.proPrice || 5000);
-    if (!await confirmBox("ترقية إلى VIP؟", "سيُخصم " + fmtSDG(price) + " من رصيدك.")) return;
-    try {
-      if (window.Swal) Swal.fire({ title: "جارٍ الترقية...", didOpen: () => Swal.showLoading(), showConfirmButton: false });
-      await api("/upgrade-pro", {});
-      if (window.Swal) Swal.close();
-      toast("تم تفعيل VIP");
-      render();
-    } catch (e) { if (window.Swal) Swal.close(); alertErr(e.message); }
-  });
-  $("me-my-posts")?.addEventListener("click", showMyPostsSheet);
-  $("me-favs")?.addEventListener("click", showFavoritesSheet);
+    bindCards($("pf-posts"));
+    $("pf-trust")?.addEventListener("click", () => {
+      if (window.Swal) Swal.fire({ title: "نسبة الثقة", text: "تُحسب من التوثيق وعدد الصفقات المكتملة والتقييمات والتحذيرات.", confirmButtonText: "حسناً" });
+    });
+
+    const btn = $("pf-follow");
+    if (btn) {
+      const paint = () => {
+        btn.classList.toggle("following", following);
+        btn.innerHTML = following ? `<i class="fa-solid fa-check"></i> تتابعه` : `<i class="fa-solid fa-plus"></i> متابعة`;
+      };
+      paint();
+      btn.addEventListener("click", async () => {
+        btn.disabled = true;
+        try {
+          const res = await api("/follow", { targetUid: uid, action: following ? "unfollow" : "follow" });
+          following = res.following;
+          $("pf-followers").textContent = res.followersCount;
+          paint();
+        } catch (e) { alertErr(e.message); }
+        btn.disabled = false;
+      });
+    }
+
+    $("me-edit")?.addEventListener("click", openEditProfile);
+    $("me-notifs")?.addEventListener("click", showNotificationsSheet);
+    $("me-favs")?.addEventListener("click", showFavoritesSheet);
+    $("me-upgrade")?.addEventListener("click", async () => {
+      const price = Number(state.settings.proPrice || 5000);
+      if (!await confirmBox("ترقية إلى VIP؟", "سيُخصم " + fmtSDG(price) + " من رصيدك.")) return;
+      try {
+        if (window.Swal) Swal.fire({ title: "جارٍ الترقية...", didOpen: () => Swal.showLoading(), showConfirmButton: false });
+        await api("/upgrade-pro", {});
+        if (window.Swal) Swal.close();
+        toast("تم تفعيل VIP");
+      } catch (e) { if (window.Swal) Swal.close(); alertErr(e.message); }
+    });
+  } catch (e) {
+    if (seq !== state.renderSeq) return;
+    root.innerHTML = `<div class="empty-state"><i class="fa-solid fa-triangle-exclamation"></i><h3>تعذر تحميل الملف</h3><p>${esc(e.message)}</p></div>`;
+  }
 }
 
 async function openEditProfile() {
@@ -1619,16 +1771,6 @@ async function showNotificationsSheet() {
     Object.entries(snap.val() || {}).forEach(([id, n]) => { if (!n.read) upd["notifications/" + state.user.uid + "/" + id + "/read"] = true; });
     if (Object.keys(upd).length) await update(ref(db), upd);
   } catch {}
-}
-
-async function showMyPostsSheet() {
-  if (!window.Swal) return;
-  const list = state.postsCache.filter((p) => p.sellerId === state.user.uid);
-  Swal.fire({
-    title: "إعلاناتي",
-    html: list.length ? `<div style="text-align:right;direction:rtl;max-height:60vh;overflow-y:auto">${list.map((p) => `<div class="card" style="padding:10px;margin-bottom:6px"><b>${esc(p.game || "")}</b> — ${fmtSDG(p.price || 0)} <span class="badge badge-neutral">${esc(p.status || "")}</span></div>`).join("")}</div>` : `<p>لا توجد إعلانات.</p>`,
-    showConfirmButton: false, showCloseButton: true, width: "92%"
-  });
 }
 
 async function showFavoritesSheet() {
@@ -1811,6 +1953,8 @@ function boot() {
 
     state.user = user || null;
     state.profile = null;
+    state.sellers.clear();
+    state.myLikes = new Set();
     state.route = parseHash();
     state.signingIn = false;
 
