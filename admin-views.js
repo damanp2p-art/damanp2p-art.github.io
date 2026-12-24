@@ -1,6 +1,6 @@
-/* DAMAN P2P • Admin Views v1.6.3
+/* DAMAN P2P • Admin Views v1.6.4
    التبويبات الأساسية + الإجراءات.
-   كل كتابة على الخادم عبر Worker — لا كتابة مباشرة على Firebase.
+   v1.6.4: static dbLogs import + idempotency keys on all financial calls.
 */
 
 import {
@@ -8,21 +8,22 @@ import {
   toast, alertErr, ask, askInput, loading, loadingClose,
   api, dbGet, dbList, statusBadge, roleLabel,
   filterBar, applyDateFilter, matchQuery, userName,
-  toggleSelect, updateBulkBar, clearSelection, exportExcel
+  toggleSelect, updateBulkBar, clearSelection, exportExcel, dbLogs
 } from "./admin-utils.js";
 
-/* ═══════════════════════════════════════════════════
-   Helpers: filter + pagination
-   ═══════════════════════════════════════════════════ */
+/* ═══ Idempotency keys (v1.6.4) ═══ */
+function idemKey(prefix = "adm") {
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/* ═══ Helpers ═══ */
 window.setFilter = (view, key, val) => {
   state.filters[view] = state.filters[view] || {};
   state.filters[view][key] = val;
   state.pageState[view] = 1;
   window.__damanRender();
 };
-
 window.__damanClearSelection = () => clearSelection();
-
 window.__damanLoadMore = (view) => {
   state.pageState[view] = (state.pageState[view] || 1) + 1;
   window.__damanRender();
@@ -52,9 +53,7 @@ window.__adminZoom = (url) => {
   if (window.Swal) Swal.fire({ imageUrl: url, imageWidth: "100%", showConfirmButton: false, showCloseButton: true, background: "#0a0a0a" });
 };
 
-/* ═══════════════════════════════════════════════════
-   Dashboard
-   ═══════════════════════════════════════════════════ */
+/* ═══ Dashboard ═══ */
 async function viewDash() {
   const [users, posts, deposits, withdrawals, deals, disputes, kycList, logs, settings] = await Promise.all([
     dbList("users", 200),
@@ -65,7 +64,7 @@ async function viewDash() {
     dbList("disputes", 200),
     state.admin && (state.admin.role === "owner" || state.admin.role === "super_admin")
       ? dbList("user_verifications", 200) : Promise.resolve([]),
-    import("./admin-utils.js").then(m => m.dbLogs(10)),
+    dbLogs(10),
     dbGet("settings") || {}
   ]);
 
@@ -81,7 +80,6 @@ async function viewDash() {
   const pendingWithdrawalsTotal = withdrawals.filter(w => w.status === "pending").reduce((s, w) => s + (Number(w.amount) || 0), 0);
   const commissions = deals.filter(d => d.status === "completed").reduce((s, d) => s + (Number(d.commission) || 0), 0);
 
-  // Health
   const fbOk = !!state.settings;
   const healthRow = `
     <div class="card" style="display:flex;justify-content:space-between;align-items:center;padding:10px 14px;flex-wrap:wrap;gap:8px">
@@ -95,7 +93,6 @@ async function viewDash() {
       </div>
     </div>`;
 
-  // Top pending quick actions
   const pendingDep = deposits.filter(d => d.status === "pending").slice(0, 3);
   const pendingWd = withdrawals.filter(w => w.status === "pending").slice(0, 3);
   const quickCard = (title, icon, list, kind) => `
@@ -120,7 +117,6 @@ async function viewDash() {
     { l: "صفقات جارية", n: activeDeals, k: "deals", icon: "fa-handshake", bg: "info" }
   ];
 
-  // Schedule chart after render
   setTimeout(() => {
     const el = document.getElementById("dashDealsChart");
     if (!el || !window.Chart) return;
@@ -202,9 +198,7 @@ async function viewDash() {
     </div>`;
 }
 
-/* ═══════════════════════════════════════════════════
-   Users
-   ═══════════════════════════════════════════════════ */
+/* ═══ Users ═══ */
 async function viewUsers() {
   const all = await dbList("users", 300);
   const f = state.filters.users || {};
@@ -266,9 +260,7 @@ async function viewUsers() {
     ${moreBtn("users", filtered.length, limit)}`;
 }
 
-/* ═══════════════════════════════════════════════════
-   KYC (only owner/super_admin see this tab)
-   ═══════════════════════════════════════════════════ */
+/* ═══ KYC ═══ */
 async function viewKyc() {
   const all = await dbList("user_verifications", 200);
   const f = state.filters.kyc || {};
@@ -325,9 +317,7 @@ async function viewKyc() {
     ${moreBtn("kyc", filtered.length, limit)}`;
 }
 
-/* ═══════════════════════════════════════════════════
-   Posts
-   ═══════════════════════════════════════════════════ */
+/* ═══ Posts ═══ */
 async function viewPosts() {
   const all = await dbList("posts", 300);
   const f = state.filters.posts || {};
@@ -378,9 +368,7 @@ async function viewPosts() {
     ${moreBtn("posts", filtered.length, limit)}`;
 }
 
-/* ═══════════════════════════════════════════════════
-   Deals
-   ═══════════════════════════════════════════════════ */
+/* ═══ Deals ═══ */
 async function viewDeals() {
   const all = await dbList("deals", 200);
   const f = state.filters.deals || {};
@@ -420,9 +408,7 @@ async function viewDeals() {
     ${moreBtn("deals", filtered.length, limit)}`;
 }
 
-/* ═══════════════════════════════════════════════════
-   Disputes
-   ═══════════════════════════════════════════════════ */
+/* ═══ Disputes ═══ */
 async function viewDisputes() {
   const all = await dbList("disputes", 100);
   const f = state.filters.disputes || {};
@@ -469,9 +455,7 @@ async function viewDisputes() {
     ${moreBtn("disputes", filtered.length, limit)}`;
 }
 
-/* ═══════════════════════════════════════════════════
-   Deposits
-   ═══════════════════════════════════════════════════ */
+/* ═══ Deposits ═══ */
 async function viewDeposits() {
   const all = await dbList("deposits", 200);
   const f = state.filters.deposits || {};
@@ -507,9 +491,7 @@ async function viewDeposits() {
     ${moreBtn("deposits", filtered.length, limit)}`;
 }
 
-/* ═══════════════════════════════════════════════════
-   Withdrawals
-   ═══════════════════════════════════════════════════ */
+/* ═══ Withdrawals ═══ */
 async function viewWithdrawals() {
   const all = await dbList("withdrawals", 200);
   const f = state.filters.withdrawals || {};
@@ -549,9 +531,7 @@ async function viewWithdrawals() {
     ${moreBtn("withdrawals", filtered.length, limit)}`;
 }
 
-/* ═══════════════════════════════════════════════════
-   Registry + Render dispatcher
-   ═══════════════════════════════════════════════════ */
+/* ═══ Registry ═══ */
 window.__damanViewRegistry = window.__damanViewRegistry || {};
 Object.assign(window.__damanViewRegistry, {
   dash: viewDash,
@@ -570,9 +550,7 @@ window.__damanRenderView = async (name, param) => {
   return await fn(param);
 };
 
-/* ═══════════════════════════════════════════════════
-   Action handlers (global)
-   ═══════════════════════════════════════════════════ */
+/* ═══ Action handlers ═══ */
 window.__adminToggleSelect = (type, id) => toggleSelect(type, id);
 window.__adminCopy = (t) => { navigator.clipboard?.writeText(t).then(() => toast("تم النسخ")).catch(() => {}); };
 
@@ -583,7 +561,7 @@ window.__adminBulkPosts = async (action) => {
   if (!await ask(`تأكيد ${action === "approve" ? "قبول" : "رفض"} ${ids.length} إعلان؟`)) return;
   try {
     loading("جارٍ المعالجة...");
-    await api("/admin-bulk", { type: "posts", ids, action });
+    await api("/admin-bulk", { type: "posts", ids, action }, { idem: idemKey("blk_p") });
     loadingClose();
     clearSelection();
     toast("تم بنجاح");
@@ -598,7 +576,7 @@ window.__adminBulkUsers = async (action) => {
   if (action === "ban" && !reason) return;
   try {
     loading("جارٍ المعالجة...");
-    await api("/admin-bulk", { type: "users", ids, action, reason });
+    await api("/admin-bulk", { type: "users", ids, action, reason }, { idem: idemKey("blk_u") });
     loadingClose();
     clearSelection();
     toast("تم بنجاح");
@@ -611,7 +589,7 @@ window.__adminPostAction = async (postId, action) => {
   if (!await ask(`تأكيد: ${action}؟`)) return;
   try {
     loading("جارٍ التنفيذ...");
-    await api("/post-action", { postId, action });
+    await api("/post-action", { postId, action }, { idem: idemKey("post") });
     loadingClose();
     toast("تم");
     window.__damanRender();
@@ -620,15 +598,14 @@ window.__adminPostAction = async (postId, action) => {
 
 /* User actions */
 window.__adminToggleBan = async (uid, ban) => {
-  let reason = "";
   if (ban) {
     const days = await askInput("مدة الحظر بالأيام (أو permanent)", "1");
     if (!days) return;
-    reason = await askInput("سبب الحظر (يظهر للمستخدم)", "السبب");
+    const reason = await askInput("سبب الحظر (يظهر للمستخدم)", "السبب");
     if (!reason) return;
     try {
       loading("جارٍ الحظر...");
-      await api("/admin-toggle-ban", { targetUid: uid, ban: true, reason, days });
+      await api("/admin-toggle-ban", { targetUid: uid, ban: true, reason, days }, { idem: idemKey("ban") });
       loadingClose();
       toast("تم الحظر");
       window.__damanRender();
@@ -636,7 +613,7 @@ window.__adminToggleBan = async (uid, ban) => {
   } else {
     try {
       loading();
-      await api("/admin-toggle-ban", { targetUid: uid, ban: false });
+      await api("/admin-toggle-ban", { targetUid: uid, ban: false }, { idem: idemKey("unban") });
       loadingClose();
       toast("تم رفع الحظر");
       window.__damanRender();
@@ -671,7 +648,7 @@ window.__adminAdjustBalance = async (uid) => {
   if (!reason.isConfirmed || !reason.value) return;
   try {
     loading("جارٍ التعديل...");
-    await api("/admin-adjust-balance", { targetUid: uid, amount: n, reason: reason.value.trim() });
+    await api("/admin-adjust-balance", { targetUid: uid, amount: n, reason: reason.value.trim() }, { idem: idemKey("adj") });
     loadingClose();
     toast("تم");
     window.__damanRender();
@@ -682,7 +659,7 @@ window.__adminSetPro = async (uid, grant) => {
   if (!await ask(grant ? "منح المستخدم VIP؟" : "إلغاء VIP عن المستخدم؟")) return;
   try {
     loading();
-    await api("/admin-set-pro", { targetUid: uid, grant, days: grant ? 30 : 0 });
+    await api("/admin-set-pro", { targetUid: uid, grant, days: grant ? 30 : 0 }, { idem: idemKey("pro") });
     loadingClose();
     toast("تم");
     window.__damanRender();
@@ -694,7 +671,7 @@ window.__adminSetStrike = async (uid) => {
   if (!reason) return;
   try {
     loading();
-    const res = await api("/admin-set-strike", { targetUid: uid, reason });
+    const res = await api("/admin-set-strike", { targetUid: uid, reason }, { idem: idemKey("strike") });
     loadingClose();
     toast(res.suspended ? `تم التحذير (#${res.strikes}) وتم الحظر تلقائياً` : `تم التحذير (#${res.strikes})`);
     window.__damanRender();
@@ -705,7 +682,7 @@ window.__adminDeleteAccount = async (uid) => {
   if (!await ask("حذف الحساب وكل بياناته؟ لا يمكن التراجع!")) return;
   try {
     loading("جارٍ الحذف...");
-    await api("/admin-delete-account", { targetUid: uid });
+    await api("/admin-delete-account", { targetUid: uid }, { idem: idemKey("del_acc") });
     loadingClose();
     toast("تم الحذف");
     window.__damanRender();
@@ -740,7 +717,7 @@ window.__adminApproveKyc = async (uid) => {
   if (!await ask("توثيق هذا المستخدم؟")) return;
   try {
     loading();
-    await api("/kyc-review", { targetUid: uid, action: "approve" });
+    await api("/kyc-review", { targetUid: uid, action: "approve" }, { idem: idemKey("kyc_ok") });
     loadingClose();
     toast("تم التوثيق");
     window.__damanRender();
@@ -751,7 +728,7 @@ window.__adminRejectKyc = async (uid) => {
   if (!reason) return;
   try {
     loading();
-    await api("/kyc-review", { targetUid: uid, action: "reject", reason });
+    await api("/kyc-review", { targetUid: uid, action: "reject", reason }, { idem: idemKey("kyc_no") });
     loadingClose();
     toast("تم الرفض");
     window.__damanRender();
@@ -763,7 +740,7 @@ window.__adminApproveDeposit = async (id) => {
   if (!await ask("اعتماد هذا الإيداع وإضافة الرصيد؟")) return;
   try {
     loading("جارٍ الاعتماد...");
-    await api("/deposit-review", { depositId: id, action: "approve" });
+    await api("/deposit-review", { depositId: id, action: "approve" }, { idem: idemKey("dep_ok") });
     loadingClose();
     toast("تم الاعتماد");
     window.__damanRender();
@@ -774,7 +751,7 @@ window.__adminRejectDeposit = async (id) => {
   if (!reason) return;
   try {
     loading();
-    await api("/deposit-review", { depositId: id, action: "reject", reason });
+    await api("/deposit-review", { depositId: id, action: "reject", reason }, { idem: idemKey("dep_no") });
     loadingClose();
     toast("تم الرفض");
     window.__damanRender();
@@ -786,7 +763,7 @@ window.__adminApproveWithdrawal = async (id) => {
   if (!await ask("تأكيد أنك حوّلت المبلغ؟")) return;
   try {
     loading();
-    await api("/withdraw-review", { withdrawalId: id, action: "approve" });
+    await api("/withdraw-review", { withdrawalId: id, action: "approve" }, { idem: idemKey("wd_ok") });
     loadingClose();
     toast("تم");
     window.__damanRender();
@@ -797,7 +774,7 @@ window.__adminRejectWithdrawal = async (id) => {
   if (!reason) return;
   try {
     loading();
-    await api("/withdraw-review", { withdrawalId: id, action: "reject", reason });
+    await api("/withdraw-review", { withdrawalId: id, action: "reject", reason }, { idem: idemKey("wd_no") });
     loadingClose();
     toast("تم الرفض والإرجاع");
     window.__damanRender();
@@ -809,7 +786,7 @@ window.__adminDecideDispute = async (disputeId, decision) => {
   if (!await ask(`تأكيد القرار: ${decision === "refund_buyer" ? "استرداد للمشتري" : "دفع للبائع"}؟`)) return;
   try {
     loading();
-    await api("/dispute-decide", { disputeId, decision });
+    await api("/dispute-decide", { disputeId, decision }, { idem: idemKey("disp") });
     loadingClose();
     toast("تم");
     window.__damanRender();
@@ -822,14 +799,14 @@ window.__adminCancelDeal = async (dealId) => {
   if (!await ask("إلغاء الصفقة وإرجاع المبلغ للمشتري؟")) return;
   try {
     loading();
-    await api("/admin-cancel-deal", { dealId, reason });
+    await api("/admin-cancel-deal", { dealId, reason }, { idem: idemKey("cnl") });
     loadingClose();
     toast("تم الإلغاء والإرجاع");
     window.__damanRender();
   } catch (e) { loadingClose(); alertErr(e); }
 };
 
-/* Quick approvals from dash */
+/* Quick approvals */
 window.__adminQuickApproveDep = (id) => window.__adminApproveDeposit(id);
 window.__adminQuickApproveWd = (id) => window.__adminApproveWithdrawal(id);
 
@@ -843,9 +820,7 @@ window.__adminExportPosts = async () => {
     "daman-posts-" + new Date().toISOString().slice(0, 10));
 };
 
-/* ═══════════════════════════════════════════════════
-   User Info Modal
-   ═══════════════════════════════════════════════════ */
+/* ═══ User Info Modal ═══ */
 window.__adminUserInfo = async (uid) => {
   if (!uid) return;
   try {
@@ -957,9 +932,7 @@ window.__userModalTab = (tab, btn) => {
   btn.style.boxShadow = "var(--shadow)";
 };
 
-/* ═══════════════════════════════════════════════════
-   Post Info Modal
-   ═══════════════════════════════════════════════════ */
+/* ═══ Post Info Modal ═══ */
 window.__adminPostInfo = async (postId) => {
   try {
     loading();
