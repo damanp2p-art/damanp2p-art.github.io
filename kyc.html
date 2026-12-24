@@ -610,6 +610,11 @@ async function submitKyc() {
       selfieUrl: state.frameUrls[0]
     });
 
+    state.blocked = true;
+    $("#existingT").textContent = "طلبك قيد المراجعة";
+    $("#existingP").textContent = "سنخبرك فور الانتهاء. المدة المقدّرة 15 دقيقة.";
+    $("#existing").classList.remove("hidden");
+    $("#startBtn").classList.add("hidden");
     goStep(5);
   } catch (e) {
     console.error(e);
