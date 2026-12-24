@@ -1,6 +1,6 @@
-/* DAMAN P2P • Admin Utils v1.6.3
+/* DAMAN P2P • Admin Utils v1.6.4
    Shared state, API, helpers — imported by auth/views/advanced.
-   كل ما يُطلب من الـWorker يخرج من هنا.
+   v1.6.4: role-scoped live alerts + initThemeToggle guard.
 */
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
@@ -24,12 +24,12 @@ export const R = (p) => ref(db, p);
 
 /* ═══ Global state ═══ */
 export const state = {
-  user: null,          // Firebase auth user
-  admin: null,         // { uid, email, role, isOwner }
+  user: null,
+  admin: null,
   view: "dash",
-  filters: {},         // { view: { st, q, dFrom, dTo, adminFilter } }
-  pageState: {},       // { view: page }
-  data: {},            // cached fetched lists
+  filters: {},
+  pageState: {},
+  data: {},
   selected: { post: new Set(), user: new Set() },
   chatCtx: { chatId: null, userId: null, postId: null },
   charts: { deals: null, revenue: null },
@@ -126,7 +126,6 @@ export async function api(path, body = {}, { method = "POST", idem = null } = {}
       user_not_found: "المستخدم غير موجود",
       not_found: "غير موجود",
       deal_not_found: "الصفقة غير موجودة",
-      deal_not_found: "الصفقة غير موجودة",
       chat_not_found: "الدردشة غير موجودة",
       invalid_state: "حالة الصفقة لا تسمح بهذا الإجراء",
       state_conflict: "تعارض — أعد المحاولة"
@@ -137,7 +136,7 @@ export async function api(path, body = {}, { method = "POST", idem = null } = {}
 }
 export const workerPost = api;
 
-/* ═══ Direct read helpers (read-only, still respects DB rules) ═══ */
+/* ═══ Direct read helpers ═══ */
 export async function dbGet(path) {
   const s = await get(R(path));
   return s.val();
@@ -289,9 +288,7 @@ export async function userName(uid) {
   return nameCache[uid];
 }
 
-/* ═══ Confirm-with-reauth (اختياري) ═══
-   ليس ضرورياً لأن الـWorker يتحقق من الدور، لكن يمكن استدعاؤه
-   لعمليات عالية الخطورة. */
+/* ═══ Confirm-with-reauth ═══ */
 export async function confirmReauth(actionName) {
   const r = await Swal.fire({
     title: "تأكيد هوية مطلوب",
@@ -332,14 +329,16 @@ export function initThemeToggle() {
   $("btn-theme")?.addEventListener("click", () => {
     const dark = document.documentElement.classList.toggle("dark");
     try { localStorage.setItem("daman-admin-theme", dark ? "dark" : "light"); } catch {}
-    // refresh active chart colors
     if (state.charts.deals) { state.charts.deals.destroy(); state.charts.deals = null; }
     if (state.charts.revenue) { state.charts.revenue.destroy(); state.charts.revenue = null; }
-    if (typeof window.__damanRender === "function") window.__damanRender();
+    // v1.6.4: only re-render if admin is logged in
+    if (state.admin && typeof window.__damanRender === "function") {
+      window.__damanRender();
+    }
   });
 }
 
-/* ═══ Live data (alerts) ═══ */
+/* ═══ Live data (alerts) — v1.6.4: role-scoped ═══ */
 let lastSoundTime = 0;
 function playSound(url) {
   const now = Date.now();
@@ -350,7 +349,9 @@ function playSound(url) {
   a.play().catch(() => {});
 }
 export function setupLiveAlerts() {
-  // نقرأ فقط للتنبيه — لا نكتب
+  const role = state.admin?.role;
+  const isOwner = role === "owner" || role === "super_admin";
+
   const playBeep = () => playSound("https://actions.google.com/sounds/v1/alarms/beep_short.ogg");
   const alertNew = (title) => {
     playBeep();
@@ -360,20 +361,26 @@ export function setupLiveAlerts() {
     });
   };
   try {
-    state.liveUnsubs.push(
-      onChildAdded(R("deposits"), (snap) => {
-        const v = snap.val();
-        if (v && v.status === "pending") alertNew("طلب إيداع جديد");
-      }),
-      onChildAdded(R("withdrawals"), (snap) => {
-        const v = snap.val();
-        if (v && v.status === "pending") alertNew("طلب سحب جديد");
-      }),
-      onChildAdded(R("posts"), (snap) => {
-        const v = snap.val();
-        if (v && v.status === "pending") alertNew("إعلان جديد بحاجة لمراجعة");
-      })
-    );
+    if (isOwner || role === "accountant") {
+      state.liveUnsubs.push(
+        onChildAdded(R("deposits"), (snap) => {
+          const v = snap.val();
+          if (v && v.status === "pending") alertNew("طلب إيداع جديد");
+        }),
+        onChildAdded(R("withdrawals"), (snap) => {
+          const v = snap.val();
+          if (v && v.status === "pending") alertNew("طلب سحب جديد");
+        })
+      );
+    }
+    if (isOwner || role === "support") {
+      state.liveUnsubs.push(
+        onChildAdded(R("posts"), (snap) => {
+          const v = snap.val();
+          if (v && v.status === "pending") alertNew("إعلان جديد بحاجة لمراجعة");
+        })
+      );
+    }
   } catch (e) { console.warn("[alerts]", e); }
 }
 export function clearLiveAlerts() {
