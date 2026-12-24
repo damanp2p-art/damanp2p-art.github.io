@@ -10,7 +10,9 @@ const CORE_ASSETS = [
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE).then((c) => c.addAll(CORE_ASSETS).catch(() => {}))
+    caches.open(CACHE).then((c) =>
+      Promise.all(CORE_ASSETS.map((url) => c.add(url).catch(() => {})))
+    )
   );
   self.skipWaiting();
 });
