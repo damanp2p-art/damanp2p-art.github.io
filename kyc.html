@@ -297,7 +297,12 @@ async function api(path, body = {}) {
     body: JSON.stringify(body)
   });
   const d = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(d.error || ("فشل الطلب: " + r.status));
+  if (!r.ok) {
+    const err = new Error(d.error || ("http_" + r.status));
+    err.status = r.status;
+    err.requestId = d.requestId || "";
+    throw err;
+  }
   return d;
 }
 
@@ -548,12 +553,16 @@ async function finishLiveness() {
     state.livenessDone = true;
     $("#processing").classList.add("hidden");
     goStep(4);
-  } catch {
+  } catch (e) {
+    console.error("[kyc] selfie upload failed:", e);
     $("#processing").classList.add("hidden");
     $("#s3btns").classList.remove("hidden");
     $("#camStart").disabled = false;
     $("#camStart").textContent = "أعد المحاولة";
-    $("#s3err").textContent = "تعذّر رفع الصور. تحقق من الاتصال أو فعّل VPN ثم أعد المحاولة.";
+    const code = String(e?.message || "unknown_error");
+    const status = e?.status ? ` | HTTP ${e.status}` : "";
+    const requestId = e?.requestId || "غير متوفر";
+    $("#s3err").textContent = `تعذّر رفع الصورة (code: ${code}${status} | requestId: ${requestId}). تحقق من الاتصال ثم أعد المحاولة.`;
   }
 }
 
