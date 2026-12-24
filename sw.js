@@ -1,7 +1,7 @@
-/* DAMAN P2P • Service Worker v1.6.4
-   Network-first for HTML and JS so updates are picked up immediately. */
+/* DAMAN P2P • Service Worker v1.6.5
+   Network-first for HTML, JS, and CSS so updates are picked up immediately. */
 
-const CACHE = "daman-p2p-v1.6.4";
+const CACHE = "daman-p2p-v1.6.5";
 const CORE_ASSETS = [
   "/", "/index.html", "/style.css", "/theme-init.js", "/pay-logos.js",
   "/manifest.json", "/terms.html", "/privacy.html", "/aml.html",
@@ -37,9 +37,9 @@ self.addEventListener("fetch", (event) => {
 
   const accept = req.headers.get("accept") || "";
   const isHtml = accept.includes("text/html");
-  const isJs = url.pathname.endsWith(".js") || url.pathname.endsWith(".css");
+  const isJsOrCss = url.pathname.endsWith(".js") || url.pathname.endsWith(".css");
 
-  if (isHtml || isJs) {
+  if (isHtml || isJsOrCss) {
     event.respondWith(
       fetch(req).then((res) => {
         if (res && res.ok) {
