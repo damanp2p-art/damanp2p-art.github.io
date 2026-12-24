@@ -1,4 +1,4 @@
-/* DAMAN P2P • v1.6.4 • Frontend core (violet UI, gold VIP)
+/* DAMAN P2P • v1.6.5 • Frontend core (violet UI, gold VIP)
    CSP-safe: no inline handlers, all user text escaped.
    E2EE: buyer ECDH P-256 key in IndexedDB; seller encrypts with AES-256-GCM.
    Sign-in: popup first (reliable on mobile), redirect fallback.
@@ -25,7 +25,7 @@ const FIREBASE_CONFIG = {
 
 const WORKER_URL = "https://daman-api.damanp2p.workers.dev";
 
-const VERSION = "1.6.4";
+const VERSION = "1.6.5";
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const IMG_RE = /^https:\/\/[a-z0-9-]+\.ibb\.co\/[A-Za-z0-9_\-/.]+$/i;
 const ALLOWED_GAMES_FALLBACK = ["PUBG", "Free Fire", "Call of Duty", "Roblox", "Fortnite"];
@@ -352,7 +352,6 @@ function randomCode() {
   return "DMN-" + s;
 }
 
-/* v1.6.4: delegate to Worker /user-create, with client-side fallback */
 async function ensureUserRecord(user) {
   try {
     const res = await api("/user-create", {});
@@ -375,7 +374,7 @@ async function ensureUserRecord(user) {
         await set(uref, payload);
         console.log("[DAMAN] user record created via fallback:", user.uid);
       } else {
-        update(uref, { lastSeen: Date.now() }).catch(() => { });
+        update(uref, { lastSeen: Date.now() }).catch(() => {});
       }
     } catch (e2) {
       throw new Error("تعذر إنشاء ملف المستخدم: " + (e.message || e2.message || ""));
@@ -521,6 +520,7 @@ function renderTicker() {
 
 async function render() {
   clearLive();
+  document.body.classList.toggle("chat-mode", state.route.name === "chat");
   state.renderSeq++;
   applyThemeIcon();
   const appEl = $("app");
@@ -927,7 +927,6 @@ async function renderPostDetail(root, postId) {
     await loadMyLikes();
     const isOwner = state.user && state.user.uid === post.sellerId;
     const isFav = state.user ? (await get(R("favorites/" + state.user.uid + "/" + postId))).val() === true : false;
-    const sellerPro = isProUser(seller);
     const vip = isVipPost(state.currentPost);
     const liked = state.myLikes.has(postId);
     if (seq !== state.renderSeq) return;
@@ -1123,16 +1122,28 @@ function drawAddImages() {
   });
 }
 
-/* ═══ 16) Chats List ═══ */
+/* ═══ 16) Chats List (Pin + Delete) ═══ */
+function getPinnedChats(uid) {
+  try { return new Set(JSON.parse(localStorage.getItem("daman-pinned-" + uid) || "[]")); }
+  catch { return new Set(); }
+}
+function setPinnedChats(uid, setObj) {
+  try { localStorage.setItem("daman-pinned-" + uid, JSON.stringify([...setObj])); }
+  catch {}
+}
+
 function renderChatsList(root) {
   setActiveNav("chats");
   if (!state.user) return navigate("feed");
   root.innerHTML = `<div class="spinner"></div>`;
+  const uid = state.user.uid;
 
-  const unsub = onValue(R("user_chats/" + state.user.uid), (snap) => {
+  const unsub = onValue(R("user_chats/" + uid), (snap) => {
     const map = snap.val() || {};
-    const list = Object.entries(map).map(([chatId, c]) => ({ chatId, ...c }))
-      .sort((a, b) => (b.lastAt || 0) - (a.lastAt || 0));
+    const pinned = getPinnedChats(uid);
+    const list = Object.entries(map)
+      .map(([chatId, c]) => ({ chatId, ...c, isPinned: pinned.has(chatId) || !!c.pinned }))
+      .sort((a, b) => (b.isPinned - a.isPinned) || ((b.lastAt || 0) - (a.lastAt || 0)));
 
     if (!list.length) {
       root.innerHTML = `<div class="empty-state"><i class="fa-regular fa-comments"></i><h3>لا توجد محادثات</h3><p>ابدأ بشراء إعلان أو مراسلة بائع من صفحة الإعلان.</p></div>`;
@@ -1140,24 +1151,61 @@ function renderChatsList(root) {
     }
 
     root.innerHTML = `<div class="chats-list">${list.map((c) => `
-      <button type="button" class="chat-row" data-chat-id="${esc(c.chatId)}">
-        <div class="chat-row-avatar">${esc((c.otherName || "؟").charAt(0))}</div>
-        <div class="chat-row-info">
-          <div class="chat-row-name">${esc(c.otherName || "مستخدم")}</div>
-          <div class="chat-row-preview">${esc(c.lastMessage || "—")}</div>
+      <div class="chat-row-wrap">
+        <button type="button" class="chat-row ${c.isPinned ? "pinned" : ""}" data-chat-id="${esc(c.chatId)}">
+          <div class="chat-row-avatar">${esc((c.otherName || "؟").charAt(0))}</div>
+          <div class="chat-row-info">
+            <div class="chat-row-name">${c.isPinned ? `<i class="fa-solid fa-thumbtack" style="color:var(--brand-bright);margin-left:4px;font-size:11px"></i>` : ""}${esc(c.otherName || "مستخدم")}</div>
+            <div class="chat-row-preview">${esc(c.lastMessage || "—")}</div>
+          </div>
+          <div class="chat-row-meta">
+            <span class="chat-row-time">${c.lastAt ? timeAgo(c.lastAt) : ""}</span>
+            ${Number(c.unread || 0) > 0 ? `<span class="unread-badge">${Number(c.unread)}</span>` : ""}
+          </div>
+        </button>
+        <div class="chat-row-tools">
+          <button type="button" class="chat-tool-btn ${c.isPinned ? "active" : ""}" data-pin-chat="${esc(c.chatId)}" title="تثبيت" aria-label="تثبيت المحادثة"><i class="fa-solid fa-thumbtack"></i></button>
+          <button type="button" class="chat-tool-btn del" data-del-chat="${esc(c.chatId)}" title="حذف" aria-label="حذف المحادثة"><i class="fa-solid fa-trash"></i></button>
         </div>
-        <div class="chat-row-meta">
-          <span class="chat-row-time">${c.lastAt ? timeAgo(c.lastAt) : ""}</span>
-          ${Number(c.unread || 0) > 0 ? `<span class="unread-badge">${Number(c.unread)}</span>` : ""}
-        </div>
-      </button>`).join("")}</div>`;
-    const rows = [...root.querySelectorAll("[data-chat-id]")];
-    rows.forEach((el) => el.addEventListener("click", () => navigate("chat", el.dataset.chatId)));
-    rows.forEach((row, i) => getSeller(list[i].otherId).then((u) => {
-      if (!isProUser(u) || !row.isConnected) return;
-      row.classList.add("vip");
-      row.querySelector(".chat-row-avatar")?.classList.add("vip-frame");
-      row.querySelector(".chat-row-name")?.insertAdjacentHTML("beforeend", " " + VIP_BADGE);
+      </div>`).join("")}</div>`;
+
+    root.querySelectorAll("[data-chat-id].chat-row").forEach((el) => {
+      el.addEventListener("click", () => navigate("chat", el.dataset.chatId));
+    });
+
+    root.querySelectorAll("[data-pin-chat]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const id = btn.dataset.pinChat;
+        const cur = getPinnedChats(uid);
+        if (cur.has(id)) cur.delete(id); else cur.add(id);
+        setPinnedChats(uid, cur);
+        renderChatsList(root);
+      });
+    });
+
+    root.querySelectorAll("[data-del-chat]").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const id = btn.dataset.delChat;
+        if (!await confirmBox("حذف المحادثة من قائمتك؟", "لن يتم حذف سجل النزاعات الرسمي.")) return;
+        try {
+          await remove(R(`user_chats/${uid}/${id}`));
+          const cur = getPinnedChats(uid);
+          cur.delete(id);
+          setPinnedChats(uid, cur);
+          toast("تم حذف المحادثة");
+        } catch (err) { alertErr(err.message); }
+      });
+    });
+
+    const rows = [...root.querySelectorAll(".chat-row-wrap")];
+    rows.forEach((wrap, i) => getSeller(list[i].otherId).then((u) => {
+      if (!isProUser(u) || !wrap.isConnected) return;
+      const row = wrap.querySelector(".chat-row");
+      row?.classList.add("vip");
+      row?.querySelector(".chat-row-avatar")?.classList.add("vip-frame");
+      row?.querySelector(".chat-row-name")?.insertAdjacentHTML("beforeend", " " + VIP_BADGE);
     }));
   });
   state.unsubs.push(unsub);
@@ -1225,7 +1273,7 @@ async function renderChat(root, chatId) {
         const dealStatus = currentDeal?.status || "pre";
         if (["held", "delivered", "pre"].includes(dealStatus)) {
           try { await sendChatMessage("DMNKEY1:" + buyerKeyRecord.pubB64, "text"); }
-          catch (e) { }
+          catch {}
         }
       }
     }
@@ -1244,6 +1292,7 @@ async function renderChat(root, chatId) {
         if (!currentDeal) return;
         currentDeal.id = chat.dealId;
         drawDealBar();
+        drawMessages();
       }, (err) => {
         console.warn("[DAMAN] deal read failed:", err.message);
       });
@@ -1258,7 +1307,7 @@ async function renderChat(root, chatId) {
       const mref = push(R(`chats/${chatId}/messages`));
       const now = Date.now();
       const other = isBuyer ? chat.sellerId : chat.buyerId;
-      const preview = type === "image" ? "📷 صورة" : String(text).slice(0, 80);
+      const preview = type === "image" ? "📷 صورة" : String(text).startsWith("DMNOFFER1:") ? "🏷️ عرض تعديل مبلغ" : String(text).slice(0, 80);
       const updates = {
         [`chats/${chatId}/messages/${mref.key}`]: { text: String(text).slice(0, 4000), senderId: uid, at: now, type },
         [`chats/${chatId}/adminRead`]: false,
@@ -1290,24 +1339,40 @@ async function renderChat(root, chatId) {
         const txt = String(m.text || "");
         if (t === "system" || m.senderId === "system") return `<div class="msg-system"><div class="msg-system-bubble">${esc(txt)}</div></div>`;
         if (t === "admin") return `<div class="msg-admin"><div class="msg-admin-bubble">${esc(txt)}</div></div>`;
-        if (txt.startsWith("DMNKEY1:")) return `<div class="msg-system"><div class="msg-system-bubble">🔑 مفتاح تشفير المشتري (ECDH)</div></div>`;
+        if (txt.startsWith("DMNKEY1:")) return `<div class="msg-system"><div class="msg-system-bubble subtle">🔑 تم تجهيز مفتاح التشفير</div></div>`;
         if (txt.startsWith("DMNENC1:")) {
           if (isBuyer) {
-            return `<div class="msg-row ${mine ? "me" : "other"}"><div class="msg-bubble encrypted">🔐 رسالة مشفّرة من البائع<br><button type="button" class="btn btn-primary btn-sm mt-1" data-action="decrypt-msg" data-msg-id="${esc(m.id)}"><i class="fa-solid fa-unlock"></i> فك التشفير وعرض البيانات</button></div></div>`;
+            return `<div class="msg-row ${mine ? "me" : "other"}"><div class="handover-card"><div class="handover-card-title"><i class="fa-solid fa-key"></i> حزمة نقل ملكية مشفّرة</div><div style="font-size:11px;color:var(--text-3);margin-bottom:6px">مشفّرة محلياً ولا يراها الدعم.</div><button type="button" class="btn btn-primary btn-sm" data-action="decrypt-msg" data-msg-id="${esc(m.id)}"><i class="fa-solid fa-unlock"></i> فك التشفير وعرض البيانات</button></div></div>`;
           }
-          return `<div class="msg-row ${mine ? "me" : "other"}"><div class="msg-bubble encrypted">🔐 رسالة مشفّرة (لا يمكن قراءتها إلا من المشتري)</div></div>`;
+          return `<div class="msg-row ${mine ? "me" : "other"}"><div class="handover-card"><div class="handover-card-title"><i class="fa-solid fa-lock"></i> تم إرسال بيانات الحساب مشفّرة</div><div style="font-size:11px;color:var(--text-3)">بانتظار فتح المشتري وتأكيد الاستلام.</div></div></div>`;
+        }
+        if (txt.startsWith("DMNOFFER1:")) {
+          const offerAmt = Number(txt.slice("DMNOFFER1:".length)) || 0;
+          const canAccept = !mine && currentDeal && ["held", "delivered"].includes(currentDeal.status) && !currentDeal.transferOpenedAt;
+          return `<div class="msg-row ${mine ? "me" : "other"}"><div class="offer-card"><div><i class="fa-solid fa-tags"></i> عرض تعديل المبلغ: <b>${fmtSDG(offerAmt)}</b></div>${canAccept ? `<button type="button" class="btn btn-warn btn-sm mt-1" data-action="accept-offer" data-amount="${offerAmt}">اعتماد السعر الجديد</button>` : ""}</div></div>`;
         }
         if (t === "image" && safeImg(txt)) {
           return `<div class="msg-row ${mine ? "me" : "other"}"><div class="msg-bubble ${mine ? "me" : "other"}"><img src="${esc(txt)}" alt="صورة" data-action="zoom-img" data-url="${esc(txt)}"><span class="msg-time">${timeAgo(m.at)}</span></div></div>`;
         }
         return `<div class="msg-row ${mine ? "me" : "other"}"><div class="msg-bubble ${mine ? "me" : "other"}">${esc(txt)}<span class="msg-time">${timeAgo(m.at)}</span></div></div>`;
       }).join("");
+
       box.querySelectorAll('[data-action="decrypt-msg"]').forEach((btn) => {
         btn.addEventListener("click", () => decryptAndShow(btn.dataset.msgId));
       });
       box.querySelectorAll('[data-action="zoom-img"]').forEach((img) => {
         img.addEventListener("click", () => {
           if (window.Swal) Swal.fire({ imageUrl: img.dataset.url, showConfirmButton: false, showCloseButton: true, background: "#0a0a0a" });
+        });
+      });
+      box.querySelectorAll('[data-action="accept-offer"]').forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const newAmount = Number(btn.dataset.amount || 0);
+          if (!await confirmBox("اعتماد السعر الجديد؟", fmtSDG(newAmount))) return;
+          try {
+            await api("/deal-price-update", { chatId, amount: newAmount });
+            toast("تم تحديث مبلغ الصفقة");
+          } catch (e) { alertErr(e.message); }
         });
       });
       box.scrollTop = box.scrollHeight;
@@ -1336,7 +1401,9 @@ async function renderChat(root, chatId) {
             }
           });
         }
-      } catch (e) { alertErr("تعذر فك التشفير — قد تكون الرسالة مشفّرة بمفتاح قديم لجهاز آخر. اطلب من البائع إعادة الإرسال."); }
+      } catch {
+        alertErr("تعذر فك التشفير — قد تكون الرسالة مشفّرة بمفتاح قديم لجهاز آخر. اطلب من البائع إعادة الإرسال.");
+      }
     }
 
     function drawDealBar() {
@@ -1361,6 +1428,9 @@ async function renderChat(root, chatId) {
         timerHtml = `<div class="deal-timer" data-timer="48h" data-until="${autoRelease}"><i class="fa-solid fa-clock"></i> <span>${formatCountdown(autoRelease - Date.now())}</span> قبل التحويل التلقائي</div>`;
       }
 
+      const canCancelBuyer = isBuyer && ["held", "delivered"].includes(status) && !d.transferOpenedAt;
+      const canNegotiate = ["held", "delivered"].includes(status) && !d.transferOpenedAt;
+
       let actions = "";
       if (status === "held") {
         if (isSeller) actions = `<button type="button" class="btn btn-primary" data-action="open-handover"><i class="fa-solid fa-key"></i> نقل الملكية (إرسال مشفّر)</button>`;
@@ -1384,6 +1454,9 @@ async function renderChat(root, chatId) {
         actions = `<div class="safety-note" style="margin:0"><i class="fa-solid fa-circle-info"></i><div>حالة الصفقة: ${esc(dealStatusLabel(status))}</div></div>`;
       }
 
+      if (canNegotiate) actions += `<button type="button" class="btn btn-ghost btn-sm" data-action="propose-price"><i class="fa-solid fa-tags"></i> تعديل المبلغ</button>`;
+      if (canCancelBuyer) actions += `<button type="button" class="btn btn-danger btn-sm" data-action="cancel-deal"><i class="fa-solid fa-xmark"></i> إلغاء المعاملة</button>`;
+
       bar.innerHTML = `
         <div class="flex-between mb-1"><b style="font-size:13px">صفقة #${esc(String(d.id).slice(0, 6))}</b><span style="font-size:14px;font-weight:900;color:var(--success-tx)">${fmtSDG(d.amount)}</span></div>
         <div class="deal-steps">${steps.map((s, i) => `<div class="deal-step ${i < curIdx ? "done" : ""} ${i === curIdx && !["disputed", "refunded", "cancelled"].includes(status) ? "active" : ""}"><div class="deal-step-circle">${i < curIdx ? `<i class="fa-solid fa-check"></i>` : i + 1}</div><span class="deal-step-label">${s.label}</span></div>`).join("")}</div>
@@ -1398,6 +1471,36 @@ async function renderChat(root, chatId) {
           if (window.Swal) Swal.close();
           toast("تم تأكيد الاستلام");
         } catch (e) { if (window.Swal) Swal.close(); alertErr(e.message); }
+      });
+
+      bar.querySelector('[data-action="cancel-deal"]')?.addEventListener("click", async () => {
+        if (!await confirmBox("إلغاء المعاملة؟", "متاح للمشتري قبل فتح بيانات الحساب فقط.")) return;
+        try {
+          if (window.Swal) Swal.fire({ title: "جارٍ الإلغاء...", didOpen: () => Swal.showLoading(), showConfirmButton: false });
+          await api("/cancel-deal", { chatId });
+          if (window.Swal) Swal.close();
+          toast("تم إلغاء المعاملة");
+        } catch (e) { if (window.Swal) Swal.close(); alertErr(e.message); }
+      });
+
+      bar.querySelector('[data-action="propose-price"]')?.addEventListener("click", async () => {
+        if (!window.Swal) return;
+        const r = await Swal.fire({
+          title: "اقتراح تعديل مبلغ الحساب",
+          input: "number",
+          inputValue: String(d.amount || ""),
+          inputAttributes: { min: "100", step: "1" },
+          showCancelButton: true,
+          confirmButtonText: "إرسال العرض",
+          cancelButtonText: "إلغاء"
+        });
+        if (!r.isConfirmed) return;
+        const amt = parseInt(r.value, 10);
+        if (!Number.isInteger(amt) || amt < 100) return alertErr("أدخل مبلغاً صحيحاً");
+        try {
+          await sendChatMessage("DMNOFFER1:" + amt, "text");
+          toast("تم إرسال عرض السعر");
+        } catch (e) { alertErr(e.message); }
       });
 
       bar.querySelectorAll('[data-action="open-handover"]').forEach((b) => b.addEventListener("click", () => openHandoverModal()));
@@ -1502,7 +1605,9 @@ async function renderChat(root, chatId) {
       const inp = $("chat-input");
       const txt = inp?.value.trim();
       if (!txt) return;
-      if (txt.startsWith("DMNKEY1:") || txt.startsWith("DMNENC1:")) return alertErr("لا يمكن إرسال بادئات محجوزة");
+      if (txt.startsWith("DMNKEY1:") || txt.startsWith("DMNENC1:") || txt.startsWith("DMNOFFER1:")) {
+        return alertErr("لا يمكن إرسال بادئات محجوزة");
+      }
       inp.value = "";
       try { await sendChatMessage(txt, "text"); }
       catch (e) { alertErr(e.message); }
@@ -1857,9 +1962,7 @@ async function openEditProfile() {
     try {
       await update(R("users/" + state.user.uid), r.value);
       toast("تم حفظ الملف");
-    } catch (e2) {
-      alertErr(e.message);
-    }
+    } catch { alertErr(e.message); }
   }
 }
 
@@ -1945,7 +2048,7 @@ async function signInWithGoogle() {
     }
     if (err.code === "auth/unauthorized-domain") {
       state.signingIn = false;
-      alertErr("النطاق غير مصرّح به في Firebase Auth. أضف damanp2p.pages.dev في Authorized Domains.");
+      alertErr("النطاق غير مصرّح به في Firebase Auth. أضف نطاق النشر الفعلي في Authorized Domains.");
       return null;
     }
     if (err.code === "auth/operation-not-allowed") {
