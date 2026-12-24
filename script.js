@@ -1,4 +1,4 @@
-/* DAMAN P2P • v1.6.3 • Frontend core (violet UI, gold VIP)
+/* DAMAN P2P • v1.6.4 • Frontend core (violet UI, gold VIP)
    CSP-safe: no inline handlers, all user text escaped.
    E2EE: buyer ECDH P-256 key in IndexedDB; seller encrypts with AES-256-GCM.
    Sign-in: popup first (reliable on mobile), redirect fallback.
@@ -25,7 +25,7 @@ const FIREBASE_CONFIG = {
 
 const WORKER_URL = "https://daman-api.damanp2p.workers.dev";
 
-const VERSION = "1.6.3";
+const VERSION = "1.6.4";
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const IMG_RE = /^https:\/\/[a-z0-9-]+\.ibb\.co\/[A-Za-z0-9_\-/.]+$/i;
 const ALLOWED_GAMES_FALLBACK = ["PUBG", "Free Fire", "Call of Duty", "Roblox", "Fortnite"];
@@ -352,31 +352,34 @@ function randomCode() {
   return "DMN-" + s;
 }
 
+/* v1.6.4: delegate to Worker /user-create, with client-side fallback */
 async function ensureUserRecord(user) {
-  const uref = R("users/" + user.uid);
-  const snap = await get(uref);
-  if (snap.exists()) {
-    update(uref, {
-      lastSeen: Date.now(),
-      deviceInfo: navigator.userAgent.slice(0, 120)
-    }).catch((e) => console.warn("[DAMAN] profile update failed:", e));
-    return;
-  }
-  const baseName = (user.displayName || (user.email ? user.email.split("@")[0] : "مستخدم")).slice(0, 60);
-  const payload = {
-    name: baseName,
-    createdAt: Date.now(),
-    lastSeen: Date.now(),
-    deviceInfo: navigator.userAgent.slice(0, 120),
-    refCode: randomCode()
-  };
-  if (user.email) payload.email = String(user.email).slice(0, 200);
   try {
-    await set(uref, payload);
-    console.log("[DAMAN] user record created:", user.uid);
+    const res = await api("/user-create", {});
+    console.log("[DAMAN] user record ready:", user.uid, "existed:", res.existed);
   } catch (e) {
-    console.error("[DAMAN] ensureUserRecord failed:", e);
-    throw new Error("تعذر إنشاء ملف المستخدم: " + (e.message || ""));
+    console.error("[DAMAN] /user-create failed:", e);
+    try {
+      const uref = R("users/" + user.uid);
+      const snap = await get(uref);
+      if (!snap.exists()) {
+        const baseName = (user.displayName || (user.email ? user.email.split("@")[0] : "مستخدم")).slice(0, 60);
+        const payload = {
+          name: baseName,
+          createdAt: Date.now(),
+          lastSeen: Date.now(),
+          deviceInfo: navigator.userAgent.slice(0, 120),
+          refCode: randomCode()
+        };
+        if (user.email) payload.email = String(user.email).slice(0, 200);
+        await set(uref, payload);
+        console.log("[DAMAN] user record created via fallback:", user.uid);
+      } else {
+        update(uref, { lastSeen: Date.now() }).catch(() => { });
+      }
+    } catch (e2) {
+      throw new Error("تعذر إنشاء ملف المستخدم: " + (e.message || e2.message || ""));
+    }
   }
 }
 
@@ -429,10 +432,13 @@ function updateHeaderBalance() {
 }
 
 /* ═══ 9) Theme + Header ═══ */
+/* v1.6.4: toggle icon class on #icon-theme (matches index.html) */
 function applyThemeIcon() {
   const dark = document.documentElement.classList.contains("dark");
-  $("icon-moon")?.classList.toggle("hidden", dark);
-  $("icon-sun")?.classList.toggle("hidden", !dark);
+  const el = $("icon-theme");
+  if (!el) return;
+  el.classList.remove("fa-gear", "fa-moon", "fa-sun");
+  el.classList.add(dark ? "fa-moon" : "fa-sun");
 }
 
 function setupHeaderEvents() {
@@ -580,13 +586,28 @@ function renderAuth(root) {
 }
 
 /* ═══ Sellers, trust, likes ═══ */
+/* v1.6.4: read public_profiles for visitors, users/{uid} for self */
 async function getSeller(uid) {
   if (!isId(uid)) return {};
   const hit = state.sellers.get(uid);
   if (hit && Date.now() - hit.at < 60000) return hit.data;
   let data = {};
-  try { data = (await get(R("users/" + uid))).val() || {}; }
-  catch (e) { console.warn("[DAMAN] seller read failed:", e.message); data = { unreadable: true }; }
+  try {
+    if (state.user && state.user.uid === uid) {
+      data = (await get(R("users/" + uid))).val() || {};
+    } else {
+      const pub = (await get(R("public_profiles/" + uid))).val();
+      if (pub && (pub.name || pub.photo)) {
+        data = pub;
+      } else {
+        try { data = (await get(R("users/" + uid))).val() || {}; }
+        catch { data = { unreadable: true }; }
+      }
+    }
+  } catch (e) {
+    console.warn("[DAMAN] seller read failed:", e.message);
+    data = { unreadable: true };
+  }
   state.sellers.set(uid, { data, at: Date.now() });
   return data;
 }
@@ -615,7 +636,7 @@ function avatarHtml(u, name) {
 function isVipPost(p) {
   const u = state.sellers.get(p.sellerId)?.data;
   if (!u) return false;
-  if (u.unreadable) return p.sellerIsPro === true; // تعذّرت قراءة سجل البائع (زائر مثلاً)
+  if (u.unreadable) return p.sellerIsPro === true;
   return isProUser(u);
 }
 
@@ -797,7 +818,6 @@ async function renderFeed(root, guest) {
       .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
     paintFeed();
     paintVipStrip();
-    // جلب بيانات البائعين ثم إعادة الرسم لإظهار نسبة الثقة والصور
     const ids = [...new Set(state.postsCache.map((p) => p.sellerId))];
     Promise.all(ids.map(getSeller)).then(() => {
       if (seq !== state.renderSeq) return;
@@ -824,7 +844,7 @@ function paintFeed() {
   }
   if (sort === "price_asc") list.sort((a, b) => (a.price || 0) - (b.price || 0));
   else if (sort === "price_desc") list.sort((a, b) => (b.price || 0) - (a.price || 0));
-  else list.sort((a, b) => (isVipPost(b) - isVipPost(a)) || (b.createdAt || 0) - (a.createdAt || 0)); // VIP أولاً
+  else list.sort((a, b) => (isVipPost(b) - isVipPost(a)) || (b.createdAt || 0) - (a.createdAt || 0));
 
   if (!list.length) {
     grid.innerHTML = `
@@ -849,14 +869,13 @@ function paintVipStrip() {
     const k = Math.floor(rnd() * (i + 1));
     [pool[i], pool[k]] = [pool[k], pool[i]];
   }
-  // إعلان لكل مشترك أولاً حتى يظهر جميع المشتركين
   const seen = new Set(), first = [], rest = [];
   pool.forEach((p) => { if (seen.has(p.sellerId)) rest.push(p); else { seen.add(p.sellerId); first.push(p); } });
   const items = first.concat(rest).slice(0, Math.max(12, first.length));
   wrap.classList.toggle("hidden", !items.length);
 
   const sig = items.map((p) => p.id + ":" + p.price).join(",");
-  if (el.dataset.sig === sig) return; // لا نعيد بدء الحركة دون تغيير
+  if (el.dataset.sig === sig) return;
   el.dataset.sig = sig;
 
   const card = (p, copy) => {
@@ -1210,7 +1229,7 @@ async function renderChat(root, chatId) {
         const dealStatus = currentDeal?.status || "pre";
         if (["held", "delivered", "pre"].includes(dealStatus)) {
           try { await sendChatMessage("DMNKEY1:" + buyerKeyRecord.pubB64, "text"); }
-          catch (e) { /* غير قاتل */ }
+          catch (e) { }
         }
       }
     }
@@ -1236,23 +1255,30 @@ async function renderChat(root, chatId) {
       if (sub) sub.textContent = "محادثة قبل الشراء";
     }
 
+    /* v1.6.4: primary write (allowed) + secondary write (lastMessage/updatedAt — may fail on Rules) */
     function sendChatMessage(text, type = "text") {
       if (!state.user) return Promise.reject(new Error("غير مسجل"));
       const mref = push(R(`chats/${chatId}/messages`));
       const now = Date.now();
       const other = isBuyer ? chat.sellerId : chat.buyerId;
+      const preview = type === "image" ? "📷 صورة" : String(text).slice(0, 80);
       const updates = {
         [`chats/${chatId}/messages/${mref.key}`]: { text: String(text).slice(0, 4000), senderId: uid, at: now, type },
         [`chats/${chatId}/adminRead`]: false,
         [`user_chats/${chat.buyerId}/${chatId}/lastAt`]: now,
-        [`user_chats/${chat.buyerId}/${chatId}/lastMessage`]: type === "image" ? "📷 صورة" : String(text).slice(0, 80),
+        [`user_chats/${chat.buyerId}/${chatId}/lastMessage`]: preview,
         [`user_chats/${chat.sellerId}/${chatId}/lastAt`]: now,
-        [`user_chats/${chat.sellerId}/${chatId}/lastMessage`]: type === "image" ? "📷 صورة" : String(text).slice(0, 80)
+        [`user_chats/${chat.sellerId}/${chatId}/lastMessage`]: preview
       };
       return get(R(`user_chats/${other}/${chatId}/unread`))
         .then((snap) => { updates[`user_chats/${other}/${chatId}/unread`] = Number(snap.val() || 0) + 1; })
         .catch(() => { updates[`user_chats/${other}/${chatId}/unread`] = 1; })
-        .then(() => update(ref(db), updates));
+        .then(() => update(ref(db), updates))
+        /* secondary (best-effort): updatedAt + lastMessage on chats/{chatId} for admin viewChats. Fails silently if Rules block. */
+        .then(() => update(ref(db), {
+          [`chats/${chatId}/lastMessage`]: preview,
+          [`chats/${chatId}/updatedAt`]: now
+        }).catch(() => {}));
     }
 
     function drawMessages() {
@@ -1828,8 +1854,18 @@ async function openEditProfile() {
     }
   });
   if (!r.isConfirmed || !r.value) return;
-  try { await update(R("users/" + state.user.uid), r.value); toast("تم حفظ الملف"); }
-  catch (e) { alertErr(e.message); }
+  /* v1.6.4: delegate to Worker /user-update, fallback to direct write */
+  try {
+    await api("/user-update", r.value);
+    toast("تم حفظ الملف");
+  } catch (e) {
+    try {
+      await update(R("users/" + state.user.uid), r.value);
+      toast("تم حفظ الملف");
+    } catch (e2) {
+      alertErr(e.message);
+    }
+  }
 }
 
 async function showNotificationsSheet() {
@@ -1849,6 +1885,7 @@ async function showNotificationsSheet() {
   } catch {}
 }
 
+/* v1.6.4: clickable favorites — opens post detail on click */
 async function showFavoritesSheet() {
   if (!window.Swal) return;
   const map = (await get(R("favorites/" + state.user.uid))).val() || {};
@@ -1861,8 +1898,23 @@ async function showFavoritesSheet() {
   }
   Swal.fire({
     title: "المفضلة",
-    html: items.length ? `<div style="text-align:right;direction:rtl;max-height:60vh;overflow-y:auto">${items.map((p) => `<div class="card" style="padding:10px;margin-bottom:6px"><b>${esc(p.game || "")}</b> — ${fmtSDG(p.price || 0)}</div>`).join("")}</div>` : `<p>المفضلة فارغة حالياً.</p>`,
-    showConfirmButton: false, showCloseButton: true, width: "92%"
+    html: items.length
+      ? `<div style="text-align:right;direction:rtl;max-height:60vh;overflow-y:auto">${items.map((p) => `
+          <button type="button" class="fav-item" data-fav-id="${esc(p.id)}"
+            style="display:block;width:100%;padding:10px;margin-bottom:6px;text-align:right;background:transparent;border:1px solid var(--border);border-radius:8px;cursor:pointer;font-family:inherit;color:var(--text-1)">
+            <b>${esc(p.game || "")}</b> — ${fmtSDG(p.price || 0)}
+          </button>`).join("")}</div>`
+      : `<p>المفضلة فارغة حالياً.</p>`,
+    showConfirmButton: false, showCloseButton: true, width: "92%",
+    didOpen: () => {
+      document.querySelectorAll("[data-fav-id]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const id = btn.dataset.favId;
+          Swal.close();
+          navigate("post", id);
+        });
+      });
+    }
   });
 }
 
