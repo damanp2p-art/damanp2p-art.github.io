@@ -263,7 +263,7 @@ const FIREBASE_CONFIG = {
   projectId: "daman-a1471",
   appId: "1:76821040266:web:c79583aefa663084f6b173"
 };
-const WORKER_URL = "https://daman-api.damanp2p.workers.dev";
+window.WORKER_URL = "https://daman-api.damanp2p.workers.dev";
 
 const app = getApps()[0] || initializeApp(FIREBASE_CONFIG);
 const auth = getAuth(app);
@@ -291,7 +291,7 @@ async function api(path, body = {}) {
   const f = await getFB();
   if (!f.uid) throw new Error("يجب تسجيل الدخول أولاً");
   const token = await f.auth.currentUser.getIdToken();
-  const r = await fetch(WORKER_URL + path, {
+  const r = await fetch(window.WORKER_URL + path, {
     method: "POST",
     headers: { "Content-Type": "application/json", "Authorization": "Bearer " + token },
     body: JSON.stringify(body)
