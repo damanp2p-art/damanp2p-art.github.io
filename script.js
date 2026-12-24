@@ -595,7 +595,7 @@ async function getSeller(uid) {
       data = (await get(R("users/" + uid))).val() || {};
     } else {
       const pub = (await get(R("public_profiles/" + uid))).val();
-      if (pub && (pub.name || pub.photo)) {
+      if (pub && typeof pub === "object") {
         data = pub;
       } else {
         try { data = (await get(R("users/" + uid))).val() || {}; }
@@ -1185,7 +1185,7 @@ async function renderChat(root, chatId) {
     state.currentChatId = chatId;
 
     const otherId = isBuyer ? chat.sellerId : chat.buyerId;
-    const otherUser = (await get(R("users/" + otherId))).val() || {};
+    const otherUser = await getSeller(otherId);
     const otherName = otherUser.name || (isBuyer ? "البائع" : "المشتري");
 
     root.innerHTML = `
@@ -1244,6 +1244,8 @@ async function renderChat(root, chatId) {
         if (!currentDeal) return;
         currentDeal.id = chat.dealId;
         drawDealBar();
+      }, (err) => {
+        console.warn("[DAMAN] deal read failed:", err.message);
       });
       state.currentChatUnsubs.push(dealUnsub);
     } else {
