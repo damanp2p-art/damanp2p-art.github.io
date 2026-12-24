@@ -1,12 +1,12 @@
-/* DAMAN P2P • Admin Auth & Bootstrap v1.6.3
-   يتحقق من الدور من Firebase `admins/{uid}/role` قبل عرض أي شيء.
-   كل الإجراءات الحساسة تُنفّذ عبر Worker (وليس من المتصفح).
+/* DAMAN P2P • Admin Auth & Bootstrap v1.6.4
+   يتحقق من الدور من Firebase `admins/{uid}` قبل عرض أي شيء.
+   v1.6.4: disabled check + role-scoped badges + cleanup on logout.
 */
 
 import {
   auth, state, $, esc, toast, alertErr, roleLabel,
   initThemeToggle, parseHash, navigate, clearLiveAlerts, setupLiveAlerts,
-  checkHealth, R
+  ask, checkHealth, R
 } from "./admin-utils.js";
 import {
   GoogleAuthProvider, signInWithPopup, signInWithRedirect,
@@ -60,7 +60,7 @@ async function signInAdmin() {
   }
 }
 
-/* ═══ Show auth screen ═══ */
+/* ═══ Show auth screen — v1.6.4: cleanup timers ═══ */
 function showAuthScreen() {
   $("auth-screen")?.classList.remove("hidden");
   $("panel-root")?.classList.add("hidden");
@@ -70,6 +70,14 @@ function showAuthScreen() {
   $("adm-role").textContent = "—";
   $("adm-avatar").textContent = "?";
   clearLiveAlerts();
+  if (window.__adminBadgeInterval) {
+    clearInterval(window.__adminBadgeInterval);
+    window.__adminBadgeInterval = null;
+  }
+  if (window.__adminIdleTimer) {
+    clearTimeout(window.__adminIdleTimer);
+    window.__adminIdleTimer = null;
+  }
 }
 
 /* ═══ Show forbidden screen ═══ */
@@ -95,19 +103,17 @@ async function renderCurrentView() {
   const allowed = tabs.some(([k]) => k === name) || (name === "chat" && tabs.some(([k]) => k === "chats"));
   if (!allowed) return navigate("dash");
 
-  // Special case: chat view
   if (name === "chat") {
     $("panel-root").classList.add("hidden");
     if (typeof window.__damanOpenChat === "function") await window.__damanOpenChat(param);
     return;
   }
 
-  // Back to panel
+  if (typeof window.__damanChatCleanup === "function") window.__damanChatCleanup();
   $("chat-root").innerHTML = "";
   $("panel-root").classList.remove("hidden");
   state.view = name;
 
-  // update tabs bar
   const tabsHtml = tabs.map(([k, l, icon]) => {
     let badge = "";
     if (k === "deposits") badge = '<span class="tab-badge" data-badge="deposits"></span>';
@@ -120,7 +126,6 @@ async function renderCurrentView() {
   }).join("");
   $("tabs-inner").innerHTML = tabsHtml;
 
-  // loading skeleton
   $("panel-root").innerHTML = Array(3).fill(`
     <div class="card" style="margin-bottom:8px">
       <div class="skeleton" style="height:14px;width:33%;margin-bottom:8px"></div>
@@ -128,7 +133,6 @@ async function renderCurrentView() {
       <div class="skeleton" style="height:14px;width:66%"></div>
     </div>`).join("");
 
-  // render view (handled by views/advanced)
   try {
     if (typeof window.__damanRenderView === "function") {
       const html = await window.__damanRenderView(name, param);
@@ -143,24 +147,47 @@ async function renderCurrentView() {
   }
 }
 
-/* ═══ Update tabs badges ═══ */
+/* ═══ Update tabs badges — v1.6.4: role-scoped ═══ */
 async function updateTabBadges() {
-  try {
-    const [dep, wd, kyc, disp] = await Promise.all([
-      get(R("deposits")), get(R("withdrawals")), get(R("user_verifications")), get(R("disputes"))
-    ]);
-    const countPending = (snap, field = "status") => Object.values(snap.val() || {}).filter(x => x[field] === "pending" || x[field] === "open").length;
-    const badges = { deposits: countPending(dep), withdrawals: countPending(wd), kyc: countPending(kyc), disputes: countPending(disp, "status") };
-    Object.entries(badges).forEach(([k, n]) => {
-      const el = document.querySelector(`[data-badge="${k}"]`);
-      if (!el) return;
-      if (n > 0) { el.textContent = n > 99 ? "+99" : String(n); el.style.display = "inline-block"; }
-      else { el.textContent = ""; el.style.display = "none"; }
-    });
-  } catch {}
+  if (!state.admin) return;
+  const role = state.admin.role;
+  const isOwner = role === "owner" || role === "super_admin";
+
+  const tasks = [];
+  const keys = [];
+  if (isOwner || role === "accountant") {
+    tasks.push(get(R("deposits")).catch(() => null));
+    keys.push("deposits");
+    tasks.push(get(R("withdrawals")).catch(() => null));
+    keys.push("withdrawals");
+  }
+  if (isOwner) {
+    tasks.push(get(R("user_verifications")).catch(() => null));
+    keys.push("kyc");
+  }
+  if (isOwner || role === "support") {
+    tasks.push(get(R("disputes")).catch(() => null));
+    keys.push("disputes");
+  }
+  if (!tasks.length) return;
+
+  const results = await Promise.all(tasks);
+  const countPending = (snap) => {
+    if (!snap) return 0;
+    return Object.values(snap.val() || {}).filter(x => x.status === "pending" || x.status === "open").length;
+  };
+  const badges = {};
+  keys.forEach((k, i) => { badges[k] = countPending(results[i]); });
+
+  Object.entries(badges).forEach(([k, n]) => {
+    const el = document.querySelector(`[data-badge="${k}"]`);
+    if (!el) return;
+    if (n > 0) { el.textContent = n > 99 ? "+99" : String(n); el.style.display = "inline-block"; }
+    else { el.textContent = ""; el.style.display = "none"; }
+  });
 }
 
-/* ═══ Init after successful admin login ═══ */
+/* ═══ Init after successful admin login — v1.6.4 ═══ */
 async function initAdmin(adminInfo) {
   state.admin = adminInfo;
   state.user = adminInfo.user;
@@ -168,33 +195,39 @@ async function initAdmin(adminInfo) {
   $("auth-screen")?.classList.add("hidden");
   $("panel-root")?.classList.remove("hidden");
 
-  // Fill header
   $("adm-email").textContent = adminInfo.email;
   $("adm-role").textContent = roleLabel(adminInfo.role);
   $("adm-avatar").textContent = (adminInfo.email || "?").charAt(0).toUpperCase();
 
-  // Live settings for maintenance banner
+  // v1.6.4: attach theme toggle (idempotent — only once)
+  if (!window.__themeToggleAttached) {
+    initThemeToggle();
+    window.__themeToggleAttached = true;
+  }
+
   onValue(R("settings"), (s) => { state.settings = s.val() || {}; });
 
-  // Health check
+  // v1.6.4: re-render if on dash so health bar refreshes
   checkHealth().then(() => {
-    const tab = document.querySelector('[data-badge="health"]');
-    // optional: add health icon
+    const { name } = parseHash();
+    if (name === "dash" && typeof window.__damanRender === "function") {
+      window.__damanRender();
+    }
   });
 
-  // Live alerts
   clearLiveAlerts();
   setupLiveAlerts();
 
-  // Badges interval
+  // v1.6.4: store interval globally so we can clear on logout
+  if (window.__adminBadgeInterval) clearInterval(window.__adminBadgeInterval);
   updateTabBadges();
-  setInterval(updateTabBadges, 60000);
+  window.__adminBadgeInterval = setInterval(updateTabBadges, 60000);
 
-  // Idle logout (30 min)
-  let idleTimer;
+  // v1.6.4: store idle timer globally
+  if (window.__adminIdleTimer) clearTimeout(window.__adminIdleTimer);
   const resetIdle = () => {
-    clearTimeout(idleTimer);
-    idleTimer = setTimeout(() => {
+    if (window.__adminIdleTimer) clearTimeout(window.__adminIdleTimer);
+    window.__adminIdleTimer = setTimeout(() => {
       signOut(auth);
       toast("انتهت الجلسة — سجّل الدخول مجدداً", "info");
     }, 30 * 60000);
@@ -204,7 +237,6 @@ async function initAdmin(adminInfo) {
   );
   resetIdle();
 
-  // Render current view
   await renderCurrentView();
 }
 
@@ -216,23 +248,16 @@ window.__damanUpdateBadges = updateTabBadges;
 /* ═══ Global event listeners ═══ */
 $("btn-admin-login")?.addEventListener("click", signInAdmin);
 $("btn-logout")?.addEventListener("click", async () => {
-  if (await window.__damanConfirm?.("تسجيل الخروج؟")) {
-    await signOut(auth);
-  } else if (confirm("تسجيل الخروج؟")) {
+  if (await ask("تسجيل الخروج؟")) {
     await signOut(auth);
   }
-});
-$("btn-theme")?.addEventListener("click", () => {
-  const dark = document.documentElement.classList.toggle("dark");
-  try { localStorage.setItem("daman-admin-theme", dark ? "dark" : "light"); } catch {}
-  if (typeof window.__damanRender === "function") window.__damanRender();
 });
 
 window.addEventListener("hashchange", () => {
   if (state.admin) renderCurrentView();
 });
 
-/* ═══ Auth state listener ═══ */
+/* ═══ Auth state listener — v1.6.4: disabled check ═══ */
 onAuthStateChanged(auth, async (user) => {
   if (!user) {
     state.user = null;
@@ -241,20 +266,24 @@ onAuthStateChanged(auth, async (user) => {
     return;
   }
   state.user = user;
-  // Verify role from DB (read-only)
   try {
-    const roleSnap = await get(R(`admins/${user.uid}/role`));
-    const role = roleSnap.val();
-    if (!role) return showForbidden("هذا الحساب ليس مشرفاً. تواصل مع المالك.");
-    if (!["owner", "super_admin", "accountant", "support"].includes(role)) {
+    const adminSnap = await get(R(`admins/${user.uid}`));
+    const admin = adminSnap.val();
+    if (!admin || !admin.role) {
+      return showForbidden("هذا الحساب ليس مشرفاً. تواصل مع المالك.");
+    }
+    if (admin.disabled === true) {
+      return showForbidden("هذا الحساب معطّل. تواصل مع المالك.");
+    }
+    if (!["owner", "super_admin", "accountant", "support"].includes(admin.role)) {
       return showForbidden("دور غير معروف في سجل المشرفين.");
     }
     await initAdmin({
       user,
       uid: user.uid,
       email: user.email || "",
-      role,
-      isOwner: role === "owner"
+      role: admin.role,
+      isOwner: admin.role === "owner"
     });
   } catch (e) {
     alertErr(e);
@@ -268,6 +297,5 @@ onAuthStateChanged(auth, async (user) => {
       (!("daman-admin-theme" in localStorage) && window.matchMedia?.("(prefers-color-scheme: dark)").matches)) {
     document.documentElement.classList.add("dark");
   }
-  // Start on auth screen; onAuthStateChanged will take over
   showAuthScreen();
 })();
