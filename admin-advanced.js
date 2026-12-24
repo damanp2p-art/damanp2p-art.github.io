@@ -1,6 +1,5 @@
-/* DAMAN P2P • Admin Advanced Views v1.6.3
-   التبويبات الإضافية: التحليلات، التقارير، الدردشات، الإشعارات،
-   طرق الدفع، الكوبونات، الإعدادات، السجل + البحث العالمي.
+/* DAMAN P2P • Admin Advanced Views v1.6.4
+   v1.6.4: viewChats preloads names + fmtActor in viewLogs + 1000-user warning + dead imports removed.
 */
 
 import {
@@ -8,15 +7,12 @@ import {
   toast, alertErr, ask, askInput, loading, loadingClose,
   api, dbGet, dbList, dbLogs, statusBadge, roleLabel,
   filterBar, applyDateFilter, matchQuery, userName,
-  exportExcel, R, db, WORKER_URL
+  exportExcel, R
 } from "./admin-utils.js";
 import {
   onValue, query, limitToLast
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 
-/* ═══════════════════════════════════════════════════
-   Helpers
-   ═══════════════════════════════════════════════════ */
 function emptyBox(msg = "لا توجد بيانات") {
   return `<div class="empty-state"><i class="fa-regular fa-folder-open"></i><p>${esc(msg)}</p></div>`;
 }
@@ -32,9 +28,7 @@ function paginate(list, view) {
 }
 window.__adminCopy = (t) => navigator.clipboard?.writeText(t).then(() => toast("تم النسخ")).catch(() => {});
 
-/* ═══════════════════════════════════════════════════
-   Analytics
-   ═══════════════════════════════════════════════════ */
+/* ═══ Analytics ═══ */
 async function viewAnalytics() {
   const [deals, users, deposits, withdrawals] = await Promise.all([
     dbList("deals", 500),
@@ -51,7 +45,6 @@ async function viewAnalytics() {
   const totalDeposited = deposits.filter(d => d.status === "approved").reduce((s, d) => s + (Number(d.amount) || 0), 0);
   const totalWithdrawn = withdrawals.filter(w => w.status === "approved").reduce((s, w) => s + (Number(w.amount) || 0), 0);
 
-  // 7-day revenue chart data
   const days = [];
   for (let i = 6; i >= 0; i--) {
     const d = new Date();
@@ -134,9 +127,7 @@ async function viewAnalytics() {
     </div>`;
 }
 
-/* ═══════════════════════════════════════════════════
-   Reports
-   ═══════════════════════════════════════════════════ */
+/* ═══ Reports ═══ */
 async function viewReports() {
   const all = await dbList("reports", 200);
   const f = state.filters.reports || {};
@@ -180,9 +171,7 @@ async function viewReports() {
     ${items.join("") || emptyBox("لا توجد بلاغات")}`;
 }
 
-/* ═══════════════════════════════════════════════════
-   Chats list
-   ═══════════════════════════════════════════════════ */
+/* ═══ Chats list — v1.6.4: preload names ═══ */
 async function viewChats() {
   const all = await dbList("chats", 200);
   all.sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
@@ -196,7 +185,18 @@ async function viewChats() {
   });
   filtered = filtered.filter(c => matchQuery(c, ["buyerName", "sellerName", "lastMessage"]));
 
+  // v1.6.4: preload names in parallel (chats don't store buyerName/sellerName)
+  const slice = filtered.slice(0, 60);
+  const uids = [...new Set(slice.flatMap(c => [c.buyerId, c.sellerId]).filter(Boolean))];
+  const nameMap = {};
+  await Promise.all(uids.map(async uid => {
+    try { nameMap[uid] = await userName(uid); } catch { nameMap[uid] = uid.slice(0, 8); }
+  }));
+
   const items = filtered.map(c => {
+    const buyerName = c.buyerName || nameMap[c.buyerId] || "—";
+    const sellerName = c.sellerName || nameMap[c.sellerId] || "—";
+    const lastMsg = c.lastMessage || "";
     const isNew = c.adminRead === false && !c.closed;
     const deals = c.dealId ? `<span class="badge badge-info" style="font-size:8px"><i class="fa-solid fa-handshake"></i> صفقة</span>` : "";
     return `
@@ -204,17 +204,17 @@ async function viewChats() {
         <div class="flex-between">
           <div style="display:flex;align-items:center;gap:8px;flex:1;min-width:0">
             <div style="width:36px;height:36px;border-radius:9px;background:linear-gradient(135deg,#2563eb,#1e3a8a);color:#fff;font-weight:900;font-size:13px;display:flex;align-items:center;justify-content:center;flex-shrink:0">
-              ${esc((c.buyerName || "?").charAt(0))}
+              ${esc((buyerName || "?").charAt(0))}
             </div>
             <div style="flex:1;min-width:0">
               <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap">
-                <b style="font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c.buyerName || "—")} ↔ ${esc(c.sellerName || "—")}</b>
+                <b style="font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(buyerName)} ↔ ${esc(sellerName)}</b>
                 ${isNew ? `<span style="width:8px;height:8px;border-radius:50%;background:var(--danger)"></span>` : ""}
                 ${deals}
                 ${c.closed ? `<span class="badge badge-danger" style="font-size:8px">مغلقة</span>` : ""}
                 ${c.frozen ? `<span class="badge badge-info" style="font-size:8px">مجمّدة</span>` : ""}
               </div>
-              <p style="font-size:10px;color:var(--text-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:2px">${esc(c.lastMessage || "—")}</p>
+              <p style="font-size:10px;color:var(--text-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:2px">${esc(lastMsg || "—")}</p>
             </div>
           </div>
           <span style="font-size:10px;color:var(--text-4)">${timeAgo(c.updatedAt || c.createdAt)}</span>
@@ -227,9 +227,7 @@ async function viewChats() {
     ${items || emptyBox("لا توجد محادثات")}`;
 }
 
-/* ═══════════════════════════════════════════════════
-   Chat detail view (real-time via onValue)
-   ═══════════════════════════════════════════════════ */
+/* ═══ Chat detail view ═══ */
 let currentChatUnsub = null;
 
 async function openChat(chatId) {
@@ -281,7 +279,6 @@ async function openChat(chatId) {
         </div>`}
       </div>`;
 
-    // Real-time messages
     const msgsPath = `chats/${chatId}/messages`;
     currentChatUnsub = onValue(query(R(msgsPath), limitToLast(200)), (snap) => {
       if (state.view !== "chat") return;
@@ -300,31 +297,25 @@ async function openChat(chatId) {
         const time = new Date(ts).toLocaleTimeString("ar-EG", { hour: "2-digit", minute: "2-digit" });
         const txt = String(m.text || m.imageUrl || "");
 
-        // System
         if (m.type === "system" || m.senderId === "system") {
           return `<div class="msg-system"><div class="msg-system-bubble">${esc(txt)}</div></div>`;
         }
-        // Admin
         if (m.type === "admin") {
           return `<div class="msg-admin"><div class="msg-admin-bubble">${esc(txt)}<div class="msg-time" style="opacity:0.6">${time}</div></div></div>`;
         }
-        // Image
         if (m.type === "image" && (m.imageUrl || txt.startsWith("http"))) {
           const url = m.imageUrl || txt;
           const isBuyer = m.senderId === state.chatCtx.buyerId;
           const side = isBuyer ? "me" : "other";
           return `<div class="msg-row ${side}"><div class="msg-bubble ${side}" style="padding:3px"><img src="${esc(url)}" style="max-height:200px;border-radius:10px;display:block;cursor:pointer" onclick="window.__adminZoom('${esc(url)}')"><div class="msg-time">${time}</div></div></div>`;
         }
-        // Text - side based on who sent
         const isBuyer = m.senderId === state.chatCtx.buyerId;
         const side = isBuyer ? "me" : "other";
-        const prefix = isBuyer ? "" : "";
         return `<div class="msg-row ${side}"><div class="msg-bubble ${side}">${esc(txt)}<span class="msg-time">${time}</span></div></div>`;
       }).join("");
       box.scrollTop = box.scrollHeight;
     });
 
-    // Send button
     const send = async () => {
       const inp = $("admin-chat-input");
       const txt = inp.value.trim();
@@ -337,7 +328,6 @@ async function openChat(chatId) {
     $("admin-chat-send")?.addEventListener("click", send);
     $("admin-chat-input")?.addEventListener("keydown", (e) => { if (e.key === "Enter") send(); });
 
-    // Deal info bar
     if (chat.dealId) {
       const deal = await dbGet(`deals/${chat.dealId}`);
       const bar = $("chat-deal-bar");
@@ -360,9 +350,7 @@ async function openChat(chatId) {
 }
 window.__damanOpenChat = openChat;
 
-/* ═══════════════════════════════════════════════════
-   Notifications (send)
-   ═══════════════════════════════════════════════════ */
+/* ═══ Notifications ═══ */
 async function viewNotify() {
   return `
     <h1 style="font-size:19px;font-weight:900;margin-bottom:14px">إرسال إشعارات</h1>
@@ -392,9 +380,7 @@ async function viewNotify() {
     </div>`;
 }
 
-/* ═══════════════════════════════════════════════════
-   Payment methods
-   ═══════════════════════════════════════════════════ */
+/* ═══ Payment methods ═══ */
 async function viewPayment() {
   const methods = await dbGet("payment_methods") || {};
   const list = [
@@ -433,9 +419,7 @@ async function viewPayment() {
     }).join("")}`;
 }
 
-/* ═══════════════════════════════════════════════════
-   Promo codes
-   ═══════════════════════════════════════════════════ */
+/* ═══ Promo codes ═══ */
 async function viewPromos() {
   const all = await dbList("promo_codes", 100);
   const items = all.length === 0 ? emptyBox("لا توجد أكواد") : all.map(p => `
@@ -460,9 +444,7 @@ async function viewPromos() {
     ${items}`;
 }
 
-/* ═══════════════════════════════════════════════════
-   Settings + Admin management
-   ═══════════════════════════════════════════════════ */
+/* ═══ Settings ═══ */
 async function viewSettings() {
   const s = await dbGet("settings") || {};
   state.settings = s;
@@ -549,9 +531,7 @@ async function viewSettings() {
     ` : ""}`;
 }
 
-/* ═══════════════════════════════════════════════════
-   Audit logs
-   ═══════════════════════════════════════════════════ */
+/* ═══ Audit logs — v1.6.4: fmtActor ═══ */
 async function viewLogs() {
   const all = await dbLogs(150);
   const f = state.filters.logs || {};
@@ -559,6 +539,20 @@ async function viewLogs() {
   const q = (f.q || "").toLowerCase();
 
   const uniqueAdmins = [...new Set(all.map(l => l.actor).filter(Boolean))];
+  // v1.6.4: preload names for admin UIDs
+  const adminNameMap = {};
+  const adminUids = uniqueAdmins.filter(a => a && a !== "cron" && a !== "worker" && !a.includes("@"));
+  await Promise.all(adminUids.slice(0, 50).map(async uid => {
+    try { adminNameMap[uid] = await userName(uid); } catch {}
+  }));
+  const fmtActor = (a) => {
+    if (!a) return "—";
+    if (a === "cron") return "⏱ Cron";
+    if (a === "worker") return "⚙ Worker";
+    if (a.includes("@")) return a.split("@")[0];
+    return adminNameMap[a] || (a.slice(0, 8) + "…");
+  };
+
   const filtered = all.filter(l => {
     const matchQ = !q || (l.action || "").toLowerCase().includes(q) || (l.detail || "").toLowerCase().includes(q) || (l.actor || "").toLowerCase().includes(q);
     const matchAdmin = !adminFilter || l.actor === adminFilter;
@@ -590,7 +584,7 @@ async function viewLogs() {
           </div>
           <div style="flex:1;min-width:0">
             <b style="font-size:12px">${esc(actionLabels[l.action] || l.action || "—")}</b>
-            <p style="font-size:9px;color:var(--text-3);margin-top:2px" dir="ltr">${esc(l.actor || "cron")} · ${timeAgo(l.at)}</p>
+            <p style="font-size:9px;color:var(--text-3);margin-top:2px" dir="ltr">${esc(fmtActor(l.actor))} · ${timeAgo(l.at)}</p>
             <p style="font-size:11px;color:var(--text-2);margin-top:4px;background:var(--neutral-bg);padding:5px 8px;border-radius:6px;font-weight:600" dir="ltr">${esc(l.detail || "")}</p>
           </div>
         </div>
@@ -604,7 +598,7 @@ async function viewLogs() {
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <select onchange="window.setFilter('logs','adminFilter',this.value)" style="flex:1;margin:0;min-width:140px">
           <option value="">كل المشرفين</option>
-          ${uniqueAdmins.map(a => `<option value="${esc(a)}" ${adminFilter === a ? "selected" : ""}>${esc(a.split("@")[0] || a)}</option>`).join("")}
+          ${uniqueAdmins.map(a => `<option value="${esc(a)}" ${adminFilter === a ? "selected" : ""}>${esc(fmtActor(a))}</option>`).join("")}
         </select>
         <input placeholder="بحث..." value="${esc(f.q || "")}" onchange="window.setFilter('logs','q',this.value)" style="flex:2;margin:0;min-width:140px">
       </div>
@@ -614,9 +608,7 @@ async function viewLogs() {
     ${moreBtn("logs", filtered.length, limit)}`;
 }
 
-/* ═══════════════════════════════════════════════════
-   Register views
-   ═══════════════════════════════════════════════════ */
+/* ═══ Register views ═══ */
 window.__damanViewRegistry = window.__damanViewRegistry || {};
 Object.assign(window.__damanViewRegistry, {
   analytics: viewAnalytics,
@@ -629,11 +621,7 @@ Object.assign(window.__damanViewRegistry, {
   logs: viewLogs
 });
 
-/* ═══════════════════════════════════════════════════
-   Global action handlers
-   ═══════════════════════════════════════════════════ */
-
-/* Settings save */
+/* ═══ Global action handlers ═══ */
 window.__adminSaveSettings = async () => {
   const payload = {
     commission: Number($("s-commission").value),
@@ -660,12 +648,13 @@ window.__adminSaveSettings = async () => {
   } catch (e) { loadingClose(); alertErr(e); }
 };
 
-/* Admin management */
+/* v1.6.4: 1000-user warning */
 window.__adminAddAdmin = async () => {
   if (!window.Swal) return;
   const r = await Swal.fire({
     title: "إضافة مشرف جديد",
     html: `<input id="a-email" class="swal2-input" placeholder="بريد المستخدم (يجب أن يكون مسجلاً)" dir="ltr">
+           <p style="font-size:11px;color:var(--text-3);margin:8px 0">⚠️ يبحث في آخر 1000 مستخدم فقط. للمستخدمين الأقدم، استخدم UID من Firebase Console.</p>
            <select id="a-role" class="swal2-select">
              <option value="super_admin">مدير عام</option>
              <option value="accountant">محاسب</option>
@@ -715,8 +704,6 @@ window.__adminChangeAdminRole = async (uid, currentRole) => {
 
 window.__adminRemoveAdmin = async (uid) => {
   if (!await ask("حذف هذا المشرف؟")) return;
-  // لا يوجد endpoint للحذف المباشر — الحل: نستخدم /admin-add مع دور "null" (غير مدعوم حالياً).
-  // للحذف، يجب أن يتم يدوياً من Firebase Console. نُبلغ المستخدم بذلك.
   alertErr(new Error("لحذف مشرف: افتح Firebase Console → Realtime Database → admins → احذف UID. (هذه العملية نادرة ولأمان أعلى)."));
 };
 
@@ -830,9 +817,7 @@ window.__adminCreatePromo = async () => {
   } catch (e) { loadingClose(); alertErr(e); }
 };
 
-/* ═══════════════════════════════════════════════════
-   Global search (Ctrl+K)
-   ═══════════════════════════════════════════════════ */
+/* ═══ Global search ═══ */
 let gsearchData = { users: [], posts: [] };
 
 async function openGlobalSearch() {
@@ -844,7 +829,6 @@ async function openGlobalSearch() {
   input.focus();
   $("gsearch-results").innerHTML = `<p style="text-align:center;color:var(--text-4);padding:20px;font-size:12px">اكتب للبحث...</p>`;
 
-  // Preload data once per open
   const [users, posts] = await Promise.all([dbList("users", 500), dbList("posts", 300)]);
   gsearchData = { users, posts };
 }
@@ -896,7 +880,6 @@ window.__adminSearchOpen = (type, id) => {
   else if (type === "post") window.__adminPostInfo(id);
 };
 
-/* Hook up search listeners */
 (function initSearch() {
   setTimeout(() => {
     const inp = $("gsearch-input");
@@ -926,16 +909,11 @@ window.__adminSearchOpen = (type, id) => {
   }, 500);
 })();
 
-/* ═══════════════════════════════════════════════════
-   Chat cleanup when navigating away
-   ═══════════════════════════════════════════════════ */
+/* ═══ Chat cleanup ═══ */
 window.__damanChatCleanup = () => {
   if (currentChatUnsub) { try { currentChatUnsub(); } catch {} currentChatUnsub = null; }
 };
 
-/* ═══════════════════════════════════════════════════
-   Init done — call render if already authenticated
-   ═══════════════════════════════════════════════════ */
 if (state.admin && typeof window.__damanRender === "function") {
   window.__damanRender();
 }
