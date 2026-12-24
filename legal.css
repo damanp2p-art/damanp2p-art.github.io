@@ -1,4 +1,4 @@
-/* DAMAN 1.6.3 - تنسيق الصفحات القانونية */
+/* DAMAN 1.6.4 - تنسيق الصفحات القانونية */
 :root{--bg:#f4f5f9;--paper:#fff;--tx:#0f172a;--tx2:#475569;--bd:#e2e5eb;--gold:#b7791f;--acc:#1d4ed8;--soft:#f1f5f9}
 :root.dark{--bg:#0b1220;--paper:#111a2e;--tx:#e5e7eb;--tx2:#9aa7bd;--bd:#223049;--gold:#eab308;--acc:#60a5fa;--soft:#16213a}
 *{box-sizing:border-box}
