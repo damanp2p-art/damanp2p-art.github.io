@@ -432,7 +432,6 @@ function updateHeaderBalance() {
 }
 
 /* ═══ 9) Theme + Header ═══ */
-/* v1.6.4: toggle icon class on #icon-theme (matches index.html) */
 function applyThemeIcon() {
   const dark = document.documentElement.classList.contains("dark");
   const el = $("icon-theme");
@@ -586,7 +585,6 @@ function renderAuth(root) {
 }
 
 /* ═══ Sellers, trust, likes ═══ */
-/* v1.6.4: read public_profiles for visitors, users/{uid} for self */
 async function getSeller(uid) {
   if (!isId(uid)) return {};
   const hit = state.sellers.get(uid);
@@ -612,7 +610,6 @@ async function getSeller(uid) {
   return data;
 }
 
-/* نسبة الثقة: 50 أساس + 10 للتوثيق + نقطتان لكل صفقة (حتى 20) + التقييم (±20) - 15 لكل تحذير */
 function trustScore(u) {
   let s = 50;
   if (u.verified) s += 10;
@@ -632,7 +629,6 @@ function avatarHtml(u, name) {
   return esc(letters.toUpperCase());
 }
 
-/* VIP يُحسب من اشتراك البائع الحالي: يشمل إعلاناته القديمة وينتهي بانتهاء الاشتراك */
 function isVipPost(p) {
   const u = state.sellers.get(p.sellerId)?.data;
   if (!u) return false;
@@ -1044,7 +1040,7 @@ async function renderAddPost(root) {
       <div class="field"><label for="add-server">السيرفر</label><input id="add-server" list="servers-list" maxlength="40" placeholder="مثال: الشرق الأوسط"><datalist id="servers-list">${servers.map((s) => `<option value="${esc(s)}"></option>`).join("")}</datalist></div>
       <div class="field"><label for="add-price">السعر (بالجنيه السوداني) *</label><input id="add-price" type="number" inputmode="numeric" min="100" step="1" placeholder="مثال: 15000"></div>
       <div class="field"><label for="add-desc">الوصف *</label><textarea id="add-desc" maxlength="2000" placeholder="اذكر تفاصيل الحساب والمستوى والعناصر المهمة (بدون بيانات دخول)."></textarea></div>
-      <div class="field"><label>الصور (حتى 8)</label><div class="image-upload-grid" id="add-images"></div><input type="file" id="add-file" accept="image/jpeg,image/png,image/webp" class="hidden"><button type="button" class="btn btn-ghost btn-block" id="add-pick-btn"><i class="fa-solid fa-image"></i> إضافة صورة</button></div>
+      <div class="field"><label>الصور (حتى 8)</label><div class="image-upload-grid" id="add-images"></div><input type="file" id="add-file" accept="image/jpeg,image/png,image/webp" multiple class="hidden"><button type="button" class="btn btn-ghost btn-block" id="add-pick-btn"><i class="fa-solid fa-image"></i> إضافة صورة</button></div>
       <button type="button" class="btn btn-primary btn-block btn-lg" id="add-submit"><i class="fa-solid fa-paper-plane"></i> نشر الإعلان (قيد المراجعة)</button>
     </div>`;
 
@@ -1255,7 +1251,6 @@ async function renderChat(root, chatId) {
       if (sub) sub.textContent = "محادثة قبل الشراء";
     }
 
-    /* v1.6.4: primary write (allowed) + secondary write (lastMessage/updatedAt — may fail on Rules) */
     function sendChatMessage(text, type = "text") {
       if (!state.user) return Promise.reject(new Error("غير مسجل"));
       const mref = push(R(`chats/${chatId}/messages`));
@@ -1274,7 +1269,6 @@ async function renderChat(root, chatId) {
         .then((snap) => { updates[`user_chats/${other}/${chatId}/unread`] = Number(snap.val() || 0) + 1; })
         .catch(() => { updates[`user_chats/${other}/${chatId}/unread`] = 1; })
         .then(() => update(ref(db), updates))
-        /* secondary (best-effort): updatedAt + lastMessage on chats/{chatId} for admin viewChats. Fails silently if Rules block. */
         .then(() => update(ref(db), {
           [`chats/${chatId}/lastMessage`]: preview,
           [`chats/${chatId}/updatedAt`]: now
@@ -1854,7 +1848,6 @@ async function openEditProfile() {
     }
   });
   if (!r.isConfirmed || !r.value) return;
-  /* v1.6.4: delegate to Worker /user-update, fallback to direct write */
   try {
     await api("/user-update", r.value);
     toast("تم حفظ الملف");
@@ -1885,7 +1878,6 @@ async function showNotificationsSheet() {
   } catch {}
 }
 
-/* v1.6.4: clickable favorites — opens post detail on click */
 async function showFavoritesSheet() {
   if (!window.Swal) return;
   const map = (await get(R("favorites/" + state.user.uid))).val() || {};
