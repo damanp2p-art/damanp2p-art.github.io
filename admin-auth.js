@@ -69,6 +69,7 @@ function showAuthScreen() {
   $("adm-email").textContent = "—";
   $("adm-role").textContent = "—";
   $("adm-avatar").textContent = "?";
+  $("tabs").classList.remove("has-tabs");
   clearLiveAlerts();
   if (window.__adminBadgeInterval) {
     clearInterval(window.__adminBadgeInterval);
@@ -82,6 +83,7 @@ function showAuthScreen() {
 
 /* ═══ Show forbidden screen ═══ */
 function showForbidden(msg = "هذا الحساب ليس مشرفاً معتمداً.") {
+  $("tabs").classList.remove("has-tabs");
   $("auth-screen")?.classList.add("hidden");
   $("panel-root")?.classList.remove("hidden");
   $("panel-root").innerHTML = `
@@ -111,10 +113,11 @@ async function renderCurrentView() {
 
   if (typeof window.__damanChatCleanup === "function") window.__damanChatCleanup();
   $("chat-root").innerHTML = "";
+  $("tabs").classList.add("has-tabs");
   $("panel-root").classList.remove("hidden");
   state.view = name;
 
-  const tabsHtml = tabs.map(([k, l, icon]) => {
+  const renderTab = ([k, l, icon]) => {
     let badge = "";
     if (k === "deposits") badge = '<span class="tab-badge" data-badge="deposits"></span>';
     if (k === "withdrawals") badge = '<span class="tab-badge" data-badge="withdrawals"></span>';
@@ -123,7 +126,16 @@ async function renderCurrentView() {
     return `<button class="nav-icon ${k === name ? "active" : ""}" onclick="window.__damanNavigate('${k}')">
       <i class="fa-solid ${icon}"></i><span>${l}</span>${badge}
     </button>`;
-  }).join("");
+  };
+  const primaryTabs = tabs.slice(0, 4);
+  const moreTabs = tabs.slice(4);
+  const tabsHtml = `
+    <div class="tabs-desktop">${tabs.map(renderTab).join("")}</div>
+    <div class="tabs-mobile">
+      ${primaryTabs.map(renderTab).join("")}
+      ${moreTabs.length ? `<button type="button" class="nav-icon nav-more ${moreTabs.some(([k]) => k === name) ? "active" : ""}" aria-expanded="false" onclick="window.__adminToggleMore()"><i class="fa-solid fa-ellipsis"></i><span>المزيد</span></button>` : ""}
+    </div>
+    ${moreTabs.length ? `<div class="tabs-more-menu hidden" id="tabs-more-menu">${moreTabs.map(renderTab).join("")}</div>` : ""}`;
   $("tabs-inner").innerHTML = tabsHtml;
 
   $("panel-root").innerHTML = Array(3).fill(`
@@ -180,10 +192,10 @@ async function updateTabBadges() {
   keys.forEach((k, i) => { badges[k] = countPending(results[i]); });
 
   Object.entries(badges).forEach(([k, n]) => {
-    const el = document.querySelector(`[data-badge="${k}"]`);
-    if (!el) return;
-    if (n > 0) { el.textContent = n > 99 ? "+99" : String(n); el.style.display = "inline-block"; }
-    else { el.textContent = ""; el.style.display = "none"; }
+    document.querySelectorAll(`[data-badge="${k}"]`).forEach(el => {
+      if (n > 0) { el.textContent = n > 99 ? "+99" : String(n); el.style.display = "inline-block"; }
+      else { el.textContent = ""; el.style.display = "none"; }
+    });
   });
 }
 
@@ -244,6 +256,13 @@ async function initAdmin(adminInfo) {
 window.__damanNavigate = (name, param) => navigate(name, param);
 window.__damanRender = renderCurrentView;
 window.__damanUpdateBadges = updateTabBadges;
+window.__adminToggleMore = () => {
+  const menu = $("tabs-more-menu");
+  const button = document.querySelector(".nav-more");
+  if (!menu || !button) return;
+  const isOpen = !menu.classList.toggle("hidden");
+  button.setAttribute("aria-expanded", String(isOpen));
+};
 
 /* ═══ Global event listeners ═══ */
 $("btn-admin-login")?.addEventListener("click", signInAdmin);

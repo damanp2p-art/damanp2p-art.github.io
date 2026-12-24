@@ -69,20 +69,20 @@ async function viewAnalytics() {
         datasets: [{
           label: "الإيرادات (ج)",
           data: days.map(d => d.value),
-          borderColor: isDark ? "#60a5fa" : "#2563eb",
+          borderColor: isDark ? "#c084fc" : "#a855f7",
           backgroundColor: isDark ? "rgba(96,165,250,0.15)" : "rgba(37,99,235,0.15)",
           borderWidth: 2,
           tension: 0.35,
           fill: true,
-          pointBackgroundColor: isDark ? "#60a5fa" : "#2563eb"
+          pointBackgroundColor: isDark ? "#c084fc" : "#a855f7"
         }]
       },
       options: {
         responsive: true, maintainAspectRatio: false,
         plugins: { legend: { display: false } },
         scales: {
-          x: { ticks: { color: isDark ? "#a1a1aa" : "#64748b", font: { family: "Cairo", size: 10 } }, grid: { display: false } },
-          y: { ticks: { color: isDark ? "#a1a1aa" : "#64748b", font: { family: "Cairo", size: 10 } }, grid: { color: isDark ? "rgba(255,255,255,0.05)" : "rgba(0,0,0,0.05)" } }
+          x: { ticks: { color: isDark ? "#a1a1aa" : "#64748b", font: { family: "Tajawal", size: 10 } }, grid: { display: false } },
+          y: { ticks: { color: isDark ? "#a1a1aa" : "#64748b", font: { family: "Tajawal", size: 10 } }, grid: { color: isDark ? "rgba(255,255,255,0.05)" : "rgba(0,0,0,0.05)" } }
         }
       }
     });
@@ -203,7 +203,7 @@ async function viewChats() {
       <div class="card" style="cursor:pointer" onclick="window.__damanNavigate('chat','${esc(c.id)}')">
         <div class="flex-between">
           <div style="display:flex;align-items:center;gap:8px;flex:1;min-width:0">
-            <div style="width:36px;height:36px;border-radius:9px;background:linear-gradient(135deg,#2563eb,#1e3a8a);color:#fff;font-weight:900;font-size:13px;display:flex;align-items:center;justify-content:center;flex-shrink:0">
+            <div style="width:36px;height:36px;border-radius:9px;background:linear-gradient(135deg,#a855f7,#6d28d9);color:#fff;font-weight:900;font-size:13px;display:flex;align-items:center;justify-content:center;flex-shrink:0">
               ${esc((buyerName || "?").charAt(0))}
             </div>
             <div style="flex:1;min-width:0">
@@ -253,7 +253,7 @@ async function openChat(chatId) {
       <div class="chat-shell">
         <div class="chat-header">
           <button class="icon-btn" onclick="window.__damanNavigate('chats')" aria-label="رجوع"><i class="fa-solid fa-arrow-right"></i></button>
-          <div style="width:36px;height:36px;border-radius:9px;background:linear-gradient(135deg,#2563eb,#1e3a8a);color:#fff;font-weight:900;font-size:14px;display:flex;align-items:center;justify-content:center;flex-shrink:0">
+          <div style="width:36px;height:36px;border-radius:9px;background:linear-gradient(135deg,#a855f7,#6d28d9);color:#fff;font-weight:900;font-size:14px;display:flex;align-items:center;justify-content:center;flex-shrink:0">
             ${esc((buyerName || "?").charAt(0))}
           </div>
           <div class="chat-info">

@@ -139,7 +139,7 @@ async function viewDash() {
       },
       options: {
         responsive: true, maintainAspectRatio: false, cutout: "70%",
-        plugins: { legend: { position: "bottom", labels: { color: isDark ? "#fafafa" : "#18181b", font: { family: "Cairo", size: 10 } } } }
+        plugins: { legend: { position: "bottom", labels: { color: isDark ? "#fafafa" : "#18181b", font: { family: "Tajawal", size: 10 } } } }
       }
     });
   }, 100);
@@ -215,42 +215,25 @@ async function viewUsers() {
   const items = visible.map(u => {
     const isPro = u.isPro && (u.proUntil || 0) > Date.now();
     return `
-      <div class="card">
-        <div style="display:flex;align-items:flex-start;gap:8px">
-          <input type="checkbox" style="width:20px;height:20px;margin-top:12px;cursor:pointer" onchange="window.__adminToggleSelect('user','${esc(u.id)}')" ${state.selected.user.has(u.id) ? "checked" : ""}>
-          <div style="flex:1;min-width:0">
-            <div class="flex-between" style="margin-bottom:8px">
-              <div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1">
-                <div style="width:38px;height:38px;border-radius:10px;background:linear-gradient(135deg,#2563eb,#1e3a8a);display:flex;align-items:center;justify-content:center;color:#fff;font-weight:900;font-size:14px;flex-shrink:0;overflow:hidden">
-                  ${u.photo ? `<img src="${esc(u.photo)}" style="width:100%;height:100%;object-fit:cover">` : esc((u.name || "?").charAt(0))}
-                </div>
-                <div style="min-width:0;flex:1">
-                  <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap">
-                    <b style="font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(u.name || "بدون اسم")}</b>
-                    ${u.verified ? `<i class="fa-solid fa-circle-check" style="color:var(--success)" title="موثق"></i>` : ""}
-                    ${u.suspended ? `<span class="badge badge-danger" style="font-size:8px">محظور</span>` : ""}
-                    ${isPro ? `<span class="badge badge-gold" style="font-size:8px"><i class="fa-solid fa-crown"></i> VIP</span>` : ""}
-                  </div>
-                  <p style="font-size:10px;color:var(--text-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap" dir="ltr">${esc(u.email || "—")}</p>
-                </div>
-              </div>
-              <b style="color:var(--success-tx);font-size:12px;white-space:nowrap">${fmtSDG(u.balance || 0)}</b>
-            </div>
-            <div style="display:flex;gap:4px;flex-wrap:wrap;border-top:1px solid var(--border);padding-top:8px">
-              <button class="btn btn-ghost" onclick="window.__adminUserInfo('${esc(u.id)}')"><i class="fa-solid fa-eye"></i> تفاصيل</button>
-              <button class="btn btn-ghost" onclick="window.__adminSendNote('${esc(u.id)}')"><i class="fa-solid fa-bell"></i> إشعار</button>
-              ${u.suspended
-                ? `<button class="btn btn-success" onclick="window.__adminToggleBan('${esc(u.id)}',false)"><i class="fa-solid fa-unlock"></i> رفع الحظر</button>`
-                : `<button class="btn btn-danger" onclick="window.__adminToggleBan('${esc(u.id)}',true)"><i class="fa-solid fa-ban"></i> حظر</button>`}
-              <button class="btn btn-ghost" onclick="window.__adminAdjustBalance('${esc(u.id)}')"><i class="fa-solid fa-coins"></i> رصيد</button>
-              ${isPro
-                ? `<button class="btn btn-warn" onclick="window.__adminSetPro('${esc(u.id)}',false)">إلغاء VIP</button>`
-                : `<button class="btn btn-gold" onclick="window.__adminSetPro('${esc(u.id)}',true)"><i class="fa-solid fa-crown"></i> VIP</button>`}
-              <button class="btn btn-warn" onclick="window.__adminSetStrike('${esc(u.id)}')"><i class="fa-solid fa-triangle-exclamation"></i> تحذير</button>
-              ${state.admin?.isOwner ? `<button class="btn btn-danger" onclick="window.__adminDeleteAccount('${esc(u.id)}')"><i class="fa-solid fa-user-minus"></i></button>` : ""}
-            </div>
+      <div class="card admin-user-card">
+        <input class="admin-user-select" type="checkbox" aria-label="تحديد ${esc(u.name || u.email || u.id)}" onchange="window.__adminToggleSelect('user','${esc(u.id)}')" ${state.selected.user.has(u.id) ? "checked" : ""}>
+        <div class="admin-user-avatar">
+          ${u.photo ? `<img src="${esc(u.photo)}" alt="">` : esc((u.name || "?").charAt(0))}
+        </div>
+        <div class="admin-user-main">
+          <div class="admin-user-heading">
+            <b class="admin-user-name">${esc(u.name || "بدون اسم")}</b>
+            ${u.verified ? `<span class="badge badge-success"><i class="fa-solid fa-circle-check"></i> موثّق</span>` : ""}
+            ${u.suspended ? `<span class="badge badge-danger">محظور</span>` : ""}
+            ${isPro ? `<span class="badge badge-gold"><i class="fa-solid fa-crown"></i> VIP</span>` : ""}
+          </div>
+          <span class="admin-user-email" dir="ltr">${esc(u.email || "—")}</span>
+          <div class="admin-user-summary">
+            <span><i class="fa-solid fa-wallet"></i> ${fmtSDG(u.balance || 0)}</span>
+            <span><i class="fa-regular fa-clock"></i> ${u.lastSeen ? timeAgo(u.lastSeen) : "غير متصل"}</span>
           </div>
         </div>
+        <button class="btn btn-primary admin-user-manage" onclick="window.__adminUserInfo('${esc(u.id)}')"><i class="fa-solid fa-sliders"></i> إدارة</button>
       </div>`;
   }).join("");
 
@@ -821,6 +804,11 @@ window.__adminExportPosts = async () => {
 };
 
 /* ═══ User Info Modal ═══ */
+window.__adminSheetAction = (action) => {
+  Swal.close();
+  window.setTimeout(action, 160);
+};
+
 window.__adminUserInfo = async (uid) => {
   if (!uid) return;
   try {
@@ -846,7 +834,7 @@ window.__adminUserInfo = async (uid) => {
 
     const overviewHtml = `
       <div style="display:flex;align-items:center;gap:10px;padding-bottom:10px;border-bottom:1px solid var(--border);margin-bottom:10px">
-        <div style="width:50px;height:50px;border-radius:12px;background:linear-gradient(135deg,#2563eb,#1e3a8a);display:flex;align-items:center;justify-content:center;color:#fff;font-weight:900;font-size:18px;overflow:hidden;flex-shrink:0">
+        <div style="width:50px;height:50px;border-radius:12px;background:linear-gradient(135deg,#a855f7,#6d28d9);display:flex;align-items:center;justify-content:center;color:#fff;font-weight:900;font-size:18px;overflow:hidden;flex-shrink:0">
           ${u.photo ? `<img src="${esc(u.photo)}" style="width:100%;height:100%;object-fit:cover">` : esc((u.name || "?").charAt(0))}
         </div>
         <div style="flex:1;min-width:0">
@@ -896,40 +884,46 @@ window.__adminUserInfo = async (uid) => {
 
     Swal.fire({
       title: `<span style="font-size:14px;font-weight:900">معلومات المستخدم</span>`,
-      html: `
-        <div style="text-align:right;max-height:65vh;overflow-y:auto" dir="rtl">
-          <div style="display:flex;gap:4px;padding:4px;background:var(--surface-2);border-radius:10px;margin-bottom:12px;overflow-x:auto;scrollbar-width:none">
-            <button type="button" style="flex:1;padding:7px;border-radius:8px;font-size:10.5px;font-weight:800;background:var(--surface);box-shadow:var(--shadow)" onclick="window.__userModalTab('overview',this)">نظرة عامة</button>
-            <button type="button" style="flex:1;padding:7px;border-radius:8px;font-size:10.5px;font-weight:800" onclick="window.__userModalTab('financial',this)">المالية</button>
-            <button type="button" style="flex:1;padding:7px;border-radius:8px;font-size:10.5px;font-weight:800" onclick="window.__userModalTab('posts',this)">الإعلانات (${userPosts.length})</button>
-            <button type="button" style="flex:1;padding:7px;border-radius:8px;font-size:10.5px;font-weight:800" onclick="window.__userModalTab('verify',this)">التوثيق</button>
+      html: `<div class="admin-sheet" dir="rtl">
+          <div class="admin-sheet-tabs" role="tablist" aria-label="أقسام معلومات المستخدم">
+            <button type="button" class="admin-sheet-tab active" role="tab" aria-selected="true" onclick="window.__userModalTab('overview',this)">نظرة عامة</button>
+            <button type="button" class="admin-sheet-tab" role="tab" aria-selected="false" onclick="window.__userModalTab('financial',this)">المالية</button>
+            <button type="button" class="admin-sheet-tab" role="tab" aria-selected="false" onclick="window.__userModalTab('posts',this)">الإعلانات (${userPosts.length})</button>
+            <button type="button" class="admin-sheet-tab" role="tab" aria-selected="false" onclick="window.__userModalTab('verify',this)">التوثيق</button>
           </div>
-          <div id="um-overview">${overviewHtml}</div>
-          <div id="um-financial" style="display:none">${financialHtml}</div>
-          <div id="um-posts" style="display:none">${postsHtml}</div>
-          <div id="um-verify" style="display:none">${verificationHtml}</div>
-          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:14px;padding-top:10px;border-top:1px solid var(--border)">
-            <button class="btn btn-ghost" onclick="window.__adminSendNote('${esc(uid)}');Swal.close()"><i class="fa-solid fa-bell"></i> إشعار</button>
-            <button class="btn btn-ghost" onclick="window.__adminAdjustBalance('${esc(uid)}');Swal.close()"><i class="fa-solid fa-coins"></i> تعديل رصيد</button>
+          <div class="admin-sheet-scroll">
+            <div id="um-overview" class="admin-sheet-panel" role="tabpanel">${overviewHtml}</div>
+            <div id="um-financial" class="admin-sheet-panel" role="tabpanel" hidden>${financialHtml}</div>
+            <div id="um-posts" class="admin-sheet-panel" role="tabpanel" hidden>${postsHtml}</div>
+            <div id="um-verify" class="admin-sheet-panel" role="tabpanel" hidden>${verificationHtml}</div>
+          </div>
+          <div class="admin-sheet-actions" aria-label="إجراءات المستخدم">
+            <button class="btn btn-ghost" onclick="window.__adminSheetAction(() => window.__adminSendNote('${esc(uid)}'))"><i class="fa-solid fa-bell"></i> إشعار</button>
+            <button class="btn btn-ghost" onclick="window.__adminSheetAction(() => window.__adminAdjustBalance('${esc(uid)}'))"><i class="fa-solid fa-coins"></i> رصيد</button>
             ${u.suspended
-              ? `<button class="btn btn-success" onclick="window.__adminToggleBan('${esc(uid)}',false);Swal.close()">رفع الحظر</button>`
-              : `<button class="btn btn-danger" onclick="window.__adminToggleBan('${esc(uid)}',true);Swal.close()">حظر</button>`}
+              ? `<button class="btn btn-success" onclick="window.__adminSheetAction(() => window.__adminToggleBan('${esc(uid)}',false))"><i class="fa-solid fa-unlock"></i> رفع الحظر</button>`
+              : `<button class="btn btn-danger" onclick="window.__adminSheetAction(() => window.__adminToggleBan('${esc(uid)}',true))"><i class="fa-solid fa-ban"></i> حظر</button>`}
+            ${isPro
+              ? `<button class="btn btn-warn" onclick="window.__adminSheetAction(() => window.__adminSetPro('${esc(uid)}',false))"><i class="fa-solid fa-crown"></i> إلغاء VIP</button>`
+              : `<button class="btn btn-gold" onclick="window.__adminSheetAction(() => window.__adminSetPro('${esc(uid)}',true))"><i class="fa-solid fa-crown"></i> VIP</button>`}
+            <button class="btn btn-warn" onclick="window.__adminSheetAction(() => window.__adminSetStrike('${esc(uid)}'))"><i class="fa-solid fa-triangle-exclamation"></i> تحذير</button>
+            ${state.admin?.isOwner ? `<button class="btn btn-danger" onclick="window.__adminSheetAction(() => window.__adminDeleteAccount('${esc(uid)}'))"><i class="fa-solid fa-user-minus"></i> حذف الحساب</button>` : ""}
           </div>
         </div>`,
-      width: "95%", maxWidth: "540px", showCloseButton: true, showConfirmButton: false, padding: "14px"
+      width: "680px", showCloseButton: true, showConfirmButton: false, padding: "14px",
+      customClass: { container: "admin-sheet-container", popup: "admin-sheet-popup", htmlContainer: "admin-sheet-html" }
     });
   } catch (e) { loadingClose(); alertErr(e); }
 };
 
 window.__userModalTab = (tab, btn) => {
-  document.querySelectorAll("#um-overview, #um-financial, #um-posts, #um-verify").forEach(el => el.style.display = "none");
+  document.querySelectorAll("#um-overview, #um-financial, #um-posts, #um-verify").forEach(el => { el.hidden = true; });
   const target = document.getElementById("um-" + tab);
-  if (target) target.style.display = "block";
-  btn.parentElement.querySelectorAll("button").forEach(b => {
-    b.style.background = "transparent"; b.style.boxShadow = "none";
+  if (target) target.hidden = false;
+  btn.parentElement.querySelectorAll(".admin-sheet-tab").forEach(b => {
+    b.classList.toggle("active", b === btn);
+    b.setAttribute("aria-selected", String(b === btn));
   });
-  btn.style.background = "var(--surface)";
-  btn.style.boxShadow = "var(--shadow)";
 };
 
 /* ═══ Post Info Modal ═══ */
@@ -940,20 +934,43 @@ window.__adminPostInfo = async (postId) => {
     loadingClose();
     if (!p) return alertErr(new Error("الإعلان غير موجود"));
     const photos = imgs(p.photos);
+    const postDetails = `
+      <p class="admin-post-description">${esc(p.desc || "لا يوجد وصف للإعلان")}</p>
+      <div class="info-grid">
+        <div class="info-cell"><span class="info-label">السيرفر</span><span class="info-value">${esc(p.server || "—")}</span></div>
+        <div class="info-cell"><span class="info-label">السعر</span><span class="info-value" style="color:var(--success-tx)">${fmtSDG(p.price || 0)}</span></div>
+        <div class="info-cell"><span class="info-label">الحالة</span><span class="info-value">${statusBadge(p.status)}</span></div>
+        <div class="info-cell"><span class="info-label">البائع</span><span class="info-value">${esc(p.sellerName || "—")}</span></div>
+      </div>`;
     Swal.fire({
-      title: esc(p.game || "إعلان"),
-      width: "92%",
+      title: `<span style="font-size:14px;font-weight:900">${esc(p.game || "تفاصيل الإعلان")}</span>`,
+      width: "680px",
       showCloseButton: true, showConfirmButton: false, padding: "14px",
-      html: `<div style="text-align:right" dir="rtl">
-        ${photos.length ? thumbs(photos) : ""}
-        <p style="margin:8px 0;color:var(--text-2);font-weight:600;font-size:12px">${esc(p.desc || "—")}</p>
-        <div class="info-grid">
-          <div class="info-cell"><span class="info-label">السيرفر</span><span class="info-value" style="font-size:11px">${esc(p.server || "—")}</span></div>
-          <div class="info-cell"><span class="info-label">السعر</span><span class="info-value" style="color:var(--success-tx)">${fmtSDG(p.price || 0)}</span></div>
-          <div class="info-cell"><span class="info-label">الحالة</span><span class="info-value">${statusBadge(p.status)}</span></div>
-          <div class="info-cell"><span class="info-label">البائع</span><span class="info-value">${esc(p.sellerName || "—")}</span></div>
+      customClass: { container: "admin-sheet-container", popup: "admin-sheet-popup", htmlContainer: "admin-sheet-html" },
+      html: `<div class="admin-sheet" dir="rtl">
+        <div class="admin-sheet-tabs admin-post-tabs" role="tablist" aria-label="أقسام الإعلان">
+          <button type="button" class="admin-sheet-tab active" role="tab" aria-selected="true" onclick="window.__postModalTab('details',this)">التفاصيل</button>
+          <button type="button" class="admin-sheet-tab" role="tab" aria-selected="false" onclick="window.__postModalTab('photos',this)">الصور (${photos.length})</button>
+        </div>
+        <div class="admin-sheet-scroll">
+          <div id="pm-details" class="admin-sheet-panel" role="tabpanel">${postDetails}</div>
+          <div id="pm-photos" class="admin-sheet-panel" role="tabpanel" hidden>${photos.length ? thumbs(photos) : `<p class="admin-sheet-empty">لا توجد صور للإعلان</p>`}</div>
+        </div>
+        <div class="admin-sheet-actions admin-post-actions">
+          ${p.sellerId ? `<button class="btn btn-ghost" onclick="window.__adminSheetAction(() => window.__adminUserInfo('${esc(p.sellerId)}'))"><i class="fa-solid fa-user"></i> بيانات البائع</button>` : ""}
+          <button class="btn btn-primary" onclick="Swal.close()"><i class="fa-solid fa-check"></i> تم</button>
         </div>
       </div>`
     });
   } catch (e) { loadingClose(); alertErr(e); }
+};
+
+window.__postModalTab = (tab, btn) => {
+  document.querySelectorAll("#pm-details, #pm-photos").forEach(el => { el.hidden = true; });
+  const target = document.getElementById("pm-" + tab);
+  if (target) target.hidden = false;
+  btn.parentElement.querySelectorAll(".admin-sheet-tab").forEach(b => {
+    b.classList.toggle("active", b === btn);
+    b.setAttribute("aria-selected", String(b === btn));
+  });
 };
