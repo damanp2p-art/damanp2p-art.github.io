@@ -277,6 +277,7 @@ window.FB_READY = new Promise(resolve => {
 </script>
 
 <script>
+const WORKER_URL = window.WORKER_URL || "https://daman-api.damanp2p.workers.dev";
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -291,7 +292,7 @@ async function api(path, body = {}) {
   const f = await getFB();
   if (!f.uid) throw new Error("يجب تسجيل الدخول أولاً");
   const token = await f.auth.currentUser.getIdToken();
-  const r = await fetch(window.WORKER_URL + path, {
+  const r = await fetch(WORKER_URL + path, {
     method: "POST",
     headers: { "Content-Type": "application/json", "Authorization": "Bearer " + token },
     body: JSON.stringify(body)
