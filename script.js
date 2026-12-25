@@ -1,4 +1,4 @@
-/* DAMAN P2P • v1.6.4 • Frontend core (violet UI, gold VIP)
+/* DAMAN P2P • v1.6.6 • Frontend core (violet UI, gold VIP)
    CSP-safe: no inline handlers, all user text escaped.
    E2EE: buyer ECDH P-256 key in IndexedDB; seller encrypts with AES-256-GCM.
    Sign-in: popup first (reliable on mobile), redirect fallback.
@@ -25,7 +25,7 @@ const FIREBASE_CONFIG = {
 
 const WORKER_URL = "https://daman-api.damanp2p.workers.dev";
 
-const VERSION = "1.6.4";
+const VERSION = "1.6.6";
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const IMG_RE = /^https:\/\/[a-z0-9-]+\.ibb\.co\/[A-Za-z0-9_\-/.]+$/i;
 const ALLOWED_GAMES_FALLBACK = ["PUBG", "Free Fire", "Call of Duty", "Roblox", "Fortnite"];
@@ -57,8 +57,14 @@ const state = {
   walletTab: "main",
   addImages: [],
   notifUnsub: null,
+  userNotifsUnsub: null,
   chatsUnsub: null,
   profileUnsub: null,
+  seenNotifIds: new Set(),
+  notifPrimed: false,
+  blockNotice: null,
+  popupShown: false,
+  popupCheckRunning: false,
   signingIn: false,
   renderSeq: 0,
   sellers: new Map(),
@@ -101,13 +107,362 @@ function fmtDate(t) {
   } catch { return "—"; }
 }
 
-function toast(title, icon = "success") {
-  if (window.Swal) {
-    Swal.fire({
-      toast: true, position: "top-end", icon,
-      title: esc(title), showConfirmButton: false, timer: 2200, timerProgressBar: true
+function ensureToastStack() {
+  let stack = $("daman-toast-stack");
+  if (!stack) {
+    stack = document.createElement("div");
+    stack.id = "daman-toast-stack";
+    stack.setAttribute("aria-live", "polite");
+    document.body.appendChild(stack);
+  }
+  return stack;
+}
+
+function showPushBanner(title, body = "", { type = "info", actionLabel = "", onAction = null, duration = 5200 } = {}) {
+  const stack = ensureToastStack();
+  const el = document.createElement("div");
+  el.className = `daman-toast is-${type}`;
+
+  const bodyWrap = document.createElement("div");
+  bodyWrap.className = "daman-toast-body";
+  const tEl = document.createElement("div");
+  tEl.className = "daman-toast-title";
+  tEl.textContent = String(title || "إشعار");
+  bodyWrap.appendChild(tEl);
+
+  if (body) {
+    const mEl = document.createElement("div");
+    mEl.className = "daman-toast-msg";
+    mEl.textContent = String(body);
+    bodyWrap.appendChild(mEl);
+  }
+  el.appendChild(bodyWrap);
+
+  const actions = document.createElement("div");
+  actions.className = "daman-toast-actions";
+
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    el.remove();
+  };
+
+  if (actionLabel && typeof onAction === "function") {
+    const actBtn = document.createElement("button");
+    actBtn.type = "button";
+    actBtn.className = "daman-toast-btn";
+    actBtn.textContent = actionLabel;
+    actBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      close();
+      onAction();
+    });
+    actions.appendChild(actBtn);
+  }
+
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "daman-toast-btn";
+  closeBtn.setAttribute("aria-label", "إغلاق");
+  closeBtn.textContent = "×";
+  closeBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    close();
+  });
+  actions.appendChild(closeBtn);
+  el.appendChild(actions);
+
+  if (typeof onAction === "function") {
+    el.style.cursor = "pointer";
+    el.addEventListener("click", () => {
+      close();
+      onAction();
     });
   }
+
+  stack.appendChild(el);
+  while (stack.children.length > 3) stack.firstElementChild.remove();
+  if (duration > 0) setTimeout(close, duration);
+}
+
+function toast(title, icon = "success") {
+  const typeMap = { success: "success", warning: "warn", error: "error", info: "info" };
+  showPushBanner(title, "", { type: typeMap[icon] || "info", duration: 2400 });
+}
+
+/* ═══ عارض الصور المنفرد مع الزوم (لمس + أزرار) ═══ */
+const lightboxState = {
+  images: [], index: 0, zoom: 1, dragX: 0, dragY: 0,
+  pointers: new Map(),
+  mode: "none",
+  startX: 0, startY: 0, baseDragX: 0, baseDragY: 0,
+  pinchStartDist: 0, pinchStartZoom: 1, pinchAnchorX: 0, pinchAnchorY: 0,
+  swipeStartX: 0, swipeStartY: 0, swipeActive: false,
+  lastTapAt: 0, lastTapX: 0, lastTapY: 0
+};
+
+function ensureLightbox() {
+  let lb = $("daman-lightbox");
+  if (lb) return lb;
+  lb = document.createElement("div");
+  lb.id = "daman-lightbox";
+  lb.innerHTML = `
+    <div class="daman-lb-top">
+      <button type="button" class="daman-lb-btn" id="lb-close"><i class="fa-solid fa-xmark"></i> إغلاق</button>
+      <span class="daman-lb-counter" id="lb-counter">1 / 1</span>
+      <div class="daman-lb-zoom-group">
+        <button type="button" class="daman-lb-btn" id="lb-zoom-out" aria-label="تصغير">-</button>
+        <button type="button" class="daman-lb-btn" id="lb-zoom-reset">100%</button>
+        <button type="button" class="daman-lb-btn" id="lb-zoom-in" aria-label="تكبير">+</button>
+      </div>
+    </div>
+    <div class="daman-lb-stage" id="lb-stage" style="touch-action:none;">
+      <img id="lb-img" alt="معاينة الصورة" draggable="false" style="transform-origin:center center;will-change:transform;user-select:none;-webkit-user-drag:none;">
+    </div>
+    <div class="daman-lb-bottom">
+      <button type="button" class="daman-lb-btn" id="lb-prev"><i class="fa-solid fa-chevron-right"></i> السابق</button>
+      <button type="button" class="daman-lb-btn" id="lb-next">التالي <i class="fa-solid fa-chevron-left"></i></button>
+    </div>`;
+  document.body.appendChild(lb);
+
+  const stage = $("lb-stage");
+  const img = $("lb-img");
+
+  const clampPan = () => {
+    if (lightboxState.zoom <= 1) {
+      lightboxState.dragX = 0;
+      lightboxState.dragY = 0;
+      return;
+    }
+    const rect = stage.getBoundingClientRect();
+    const imgW = (img?.clientWidth || rect.width) * lightboxState.zoom;
+    const imgH = (img?.clientHeight || rect.height) * lightboxState.zoom;
+    const maxX = Math.max(0, (imgW - rect.width) / 2 + 40);
+    const maxY = Math.max(0, (imgH - rect.height) / 2 + 40);
+    lightboxState.dragX = Math.max(-maxX, Math.min(maxX, lightboxState.dragX));
+    lightboxState.dragY = Math.max(-maxY, Math.min(maxY, lightboxState.dragY));
+  };
+
+  const applyTransform = (animate = false) => {
+    clampPan();
+    const resetBtn = $("lb-zoom-reset");
+    if (img) {
+      img.style.transition = animate ? "transform 180ms ease-out" : "none";
+      img.style.transform = `translate3d(${lightboxState.dragX}px, ${lightboxState.dragY}px, 0) scale(${lightboxState.zoom})`;
+    }
+    if (resetBtn) resetBtn.textContent = `${Math.round(lightboxState.zoom * 100)}%`;
+  };
+
+  const setZoomAt = (nextZoom, clientX, clientY, animate = false) => {
+    const prevZoom = lightboxState.zoom;
+    const clamped = Math.max(1, Math.min(4, +Number(nextZoom).toFixed(2)));
+    if (clamped === 1) {
+      lightboxState.zoom = 1;
+      lightboxState.dragX = 0;
+      lightboxState.dragY = 0;
+      applyTransform(animate);
+      return;
+    }
+    const rect = stage.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2 + lightboxState.dragX;
+    const cy = rect.top + rect.height / 2 + lightboxState.dragY;
+    const ratio = clamped / prevZoom;
+    lightboxState.dragX = (lightboxState.dragX) + (clientX - cx) * (1 - ratio);
+    lightboxState.dragY = (lightboxState.dragY) + (clientY - cy) * (1 - ratio);
+    lightboxState.zoom = clamped;
+    applyTransform(animate);
+  };
+
+  const renderSlide = () => {
+    const imgs = lightboxState.images;
+    if (!imgs.length) return;
+    lightboxState.index = (lightboxState.index + imgs.length) % imgs.length;
+    lightboxState.zoom = 1;
+    lightboxState.dragX = 0;
+    lightboxState.dragY = 0;
+    lightboxState.pointers.clear();
+    lightboxState.mode = "none";
+    const counter = $("lb-counter");
+    if (img) {
+      img.style.transition = "none";
+      img.style.transform = "translate3d(0,0,0) scale(1)";
+      img.src = imgs[lightboxState.index];
+    }
+    if (counter) counter.textContent = `${lightboxState.index + 1} / ${imgs.length}`;
+    if ($("lb-zoom-reset")) $("lb-zoom-reset").textContent = "100%";
+  };
+
+  const close = () => {
+    lightboxState.pointers.clear();
+    lightboxState.mode = "none";
+    lb.classList.remove("is-open");
+  };
+
+  $("lb-close").addEventListener("click", close);
+  $("lb-prev").addEventListener("click", () => { lightboxState.index -= 1; renderSlide(); });
+  $("lb-next").addEventListener("click", () => { lightboxState.index += 1; renderSlide(); });
+  $("lb-zoom-in").addEventListener("click", () => {
+    const r = stage.getBoundingClientRect();
+    setZoomAt(lightboxState.zoom + 0.75, r.left + r.width / 2, r.top + r.height / 2, true);
+  });
+  $("lb-zoom-out").addEventListener("click", () => {
+    const r = stage.getBoundingClientRect();
+    setZoomAt(lightboxState.zoom - 0.75, r.left + r.width / 2, r.top + r.height / 2, true);
+  });
+  $("lb-zoom-reset").addEventListener("click", () => {
+    const r = stage.getBoundingClientRect();
+    setZoomAt(1, r.left + r.width / 2, r.top + r.height / 2, true);
+  });
+
+  const getPairMetrics = () => {
+    const pts = [...lightboxState.pointers.values()];
+    const dx = pts[1].x - pts[0].x;
+    const dy = pts[1].y - pts[0].y;
+    return {
+      dist: Math.hypot(dx, dy) || 1,
+      midX: (pts[0].x + pts[1].x) / 2,
+      midY: (pts[0].y + pts[1].y) / 2
+    };
+  };
+
+  stage.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    lightboxState.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    try { stage.setPointerCapture(e.pointerId); } catch {}
+
+    if (lightboxState.pointers.size === 2) {
+      const m = getPairMetrics();
+      lightboxState.mode = "pinch";
+      lightboxState.swipeActive = false;
+      lightboxState.pinchStartDist = m.dist;
+      lightboxState.pinchStartZoom = lightboxState.zoom;
+      lightboxState.pinchAnchorX = m.midX;
+      lightboxState.pinchAnchorY = m.midY;
+      lightboxState.baseDragX = lightboxState.dragX;
+      lightboxState.baseDragY = lightboxState.dragY;
+      return;
+    }
+
+    if (lightboxState.pointers.size === 1) {
+      lightboxState.startX = e.clientX;
+      lightboxState.startY = e.clientY;
+      lightboxState.baseDragX = lightboxState.dragX;
+      lightboxState.baseDragY = lightboxState.dragY;
+      if (lightboxState.zoom > 1) {
+        lightboxState.mode = "pan";
+        lightboxState.swipeActive = false;
+      } else {
+        lightboxState.mode = "none";
+        lightboxState.swipeActive = lightboxState.images.length > 1;
+      }
+    }
+  });
+
+  stage.addEventListener("pointermove", (e) => {
+    if (!lightboxState.pointers.has(e.pointerId)) return;
+    lightboxState.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (lightboxState.mode === "pinch" && lightboxState.pointers.size >= 2) {
+      const m = getPairMetrics();
+      const targetZoom = Math.max(1, Math.min(4, lightboxState.pinchStartZoom * (m.dist / lightboxState.pinchStartDist)));
+      const scaleRatio = targetZoom / lightboxState.pinchStartZoom;
+      lightboxState.dragX = lightboxState.baseDragX + (m.midX - lightboxState.pinchAnchorX) * (1 - scaleRatio) + (m.midX - lightboxState.pinchAnchorX) * 0.15;
+      lightboxState.dragY = lightboxState.baseDragY + (m.midY - lightboxState.pinchAnchorY) * (1 - scaleRatio) + (m.midY - lightboxState.pinchAnchorY) * 0.15;
+      lightboxState.zoom = +targetZoom.toFixed(2);
+      applyTransform(false);
+      return;
+    }
+
+    const dx = e.clientX - lightboxState.startX;
+    const dy = e.clientY - lightboxState.startY;
+
+    if (lightboxState.zoom > 1) {
+      lightboxState.dragX = lightboxState.baseDragX + dx;
+      lightboxState.dragY = lightboxState.baseDragY + dy;
+      applyTransform(false);
+    } else if (lightboxState.swipeActive && Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy)) {
+      if (img) {
+        img.style.transition = "none";
+        img.style.transform = `translate3d(${dx * 0.35}px, 0, 0) scale(1)`;
+      }
+    }
+  });
+
+  const finishPointer = (e) => {
+    const prevPt = lightboxState.pointers.get(e.pointerId);
+    const hadTwo = lightboxState.pointers.size >= 2;
+    lightboxState.pointers.delete(e.pointerId);
+
+    if (lightboxState.pointers.size === 1) {
+      const [rem] = lightboxState.pointers.values();
+      lightboxState.startX = rem.x;
+      lightboxState.startY = rem.y;
+      lightboxState.baseDragX = lightboxState.dragX;
+      lightboxState.baseDragY = lightboxState.dragY;
+      lightboxState.mode = lightboxState.zoom > 1 ? "pan" : "none";
+      return;
+    }
+
+    if (!hadTwo && prevPt && lightboxState.zoom <= 1 && lightboxState.swipeActive) {
+      const dx = e.clientX - lightboxState.startX;
+      const dy = e.clientY - lightboxState.startY;
+      if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+        lightboxState.index += dx < 0 ? 1 : -1;
+        renderSlide();
+        return;
+      }
+      applyTransform(true);
+    }
+
+    if (!hadTwo && prevPt) {
+      const moved = Math.hypot(e.clientX - lightboxState.startX, e.clientY - lightboxState.startY);
+      if (moved < 10) {
+        const now = Date.now();
+        const isDoubleTap = (now - lightboxState.lastTapAt) < 300 && Math.hypot(e.clientX - lightboxState.lastTapX, e.clientY - lightboxState.lastTapY) < 36;
+        lightboxState.lastTapAt = isDoubleTap ? 0 : now;
+        lightboxState.lastTapX = e.clientX;
+        lightboxState.lastTapY = e.clientY;
+        if (isDoubleTap) {
+          const nextZ = lightboxState.zoom > 1.1 ? 1 : 2.5;
+          setZoomAt(nextZ, e.clientX, e.clientY, true);
+          return;
+        }
+        if (e.target === stage && lightboxState.zoom <= 1) close();
+      }
+    }
+
+    if (lightboxState.pointers.size === 0) lightboxState.mode = "none";
+  };
+
+  stage.addEventListener("pointerup", finishPointer);
+  stage.addEventListener("pointercancel", finishPointer);
+
+  stage.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const delta = e.deltaY < 0 ? 0.35 : -0.35;
+    setZoomAt(lightboxState.zoom + delta, e.clientX, e.clientY, false);
+  }, { passive: false });
+
+  document.addEventListener("keydown", (e) => {
+    if (!lb.classList.contains("is-open")) return;
+    if (e.key === "Escape") close();
+    if (e.key === "ArrowLeft") { lightboxState.index += 1; renderSlide(); }
+    if (e.key === "ArrowRight") { lightboxState.index -= 1; renderSlide(); }
+  });
+
+  lb._renderSlide = renderSlide;
+  return lb;
+}
+
+function openLightbox(images, startIndex = 0) {
+  const clean = (Array.isArray(images) ? images : [images]).map(safeImg).filter(Boolean);
+  if (!clean.length) return;
+  const lb = ensureLightbox();
+  lightboxState.images = clean;
+  lightboxState.index = Math.max(0, Math.min(clean.length - 1, Number(startIndex) || 0));
+  lb._renderSlide();
+  lb.classList.add("is-open");
 }
 
 function alertErr(msg) {
@@ -150,22 +505,39 @@ function bufFromB64(b64) {
 }
 
 /* ═══ 5) API client ═══ */
+const API_TIMEOUT_MS = 30000;
+
 async function api(path, body = {}, { idem = null, method = "POST" } = {}) {
   if (!state.user) throw new Error("يجب تسجيل الدخول أولاً");
   const token = await state.user.getIdToken();
   const headers = { "Content-Type": "application/json", "Authorization": "Bearer " + token };
   if (idem) headers["X-Idempotency-Key"] = idem;
 
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
   let res;
+  let data;
   try {
     res = await fetch(WORKER_URL + path, {
       method, headers,
-      body: method === "GET" ? undefined : JSON.stringify(body)
+      body: method === "GET" ? undefined : JSON.stringify(body),
+      signal: controller.signal
     });
-  } catch {
-    throw new Error("تعذر الاتصال بالخادم — تحقق من الإنترنت أو VPN");
+    data = await res.json().catch(cause => {
+      if (cause?.name === "AbortError") throw cause;
+      return {};
+    });
+  } catch (cause) {
+    const timedOut = cause?.name === "AbortError";
+    const err = new Error(timedOut
+      ? "انتهت مهلة الطلب بعد 30 ثانية — حاول مجدداً"
+      : "تعذر الاتصال بالخادم — تحقق من الإنترنت أو VPN");
+    err.code = timedOut ? "request_timeout" : "network_error";
+    err.cause = cause;
+    throw err;
+  } finally {
+    clearTimeout(timeoutId);
   }
-  const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const map = {
       insufficient_balance: "الرصيد غير كافٍ",
@@ -199,7 +571,16 @@ async function api(path, body = {}, { idem = null, method = "POST" } = {}) {
       upload_too_large: "الصورة كبيرة جداً",
       imgbb_error: "تعذر رفع الصورة إلى ImgBB"
     };
-    throw new Error(map[data.error] || "فشل الطلب (" + (data.error || res.status) + ")");
+    const statusMessages = {
+      403: "رفض الخادم الطلب (403) — تحقق من صلاحيات الحساب",
+      409: "تعارض في حالة الطلب (409) — حدّث الصفحة وحاول مجدداً",
+      429: "طلبات كثيرة (429) — انتظر قليلاً ثم حاول مجدداً"
+    };
+    const err = new Error(statusMessages[res.status] || map[data.error] || "فشل الطلب (" + (data.error || res.status) + ")");
+    err.code = data.error || `http_${res.status}`;
+    err.status = res.status;
+    err.requestId = data.requestId || "";
+    throw err;
   }
   return data;
 }
@@ -352,7 +733,6 @@ function randomCode() {
   return "DMN-" + s;
 }
 
-/* v1.6.4: delegate to Worker /user-create, with client-side fallback */
 async function ensureUserRecord(user) {
   try {
     const res = await api("/user-create", {});
@@ -375,7 +755,7 @@ async function ensureUserRecord(user) {
         await set(uref, payload);
         console.log("[DAMAN] user record created via fallback:", user.uid);
       } else {
-        update(uref, { lastSeen: Date.now() }).catch(() => { });
+        update(uref, { lastSeen: Date.now() }).catch(() => {});
       }
     } catch (e2) {
       throw new Error("تعذر إنشاء ملف المستخدم: " + (e.message || e2.message || ""));
@@ -383,21 +763,241 @@ async function ensureUserRecord(user) {
   }
 }
 
+function timestampMs(value) {
+  if (typeof value === "string" && !/^\d+$/.test(value)) {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return n < 1e12 ? n * 1000 : n;
+}
+
+function accountBlockInfo(profile) {
+  if (!profile) return null;
+  const candidates = [
+    { type: "deleted", active: profile.deleted === true || profile.isDeleted === true || profile.status === "deleted", until: profile.deletedUntil || profile.deletedExpiresAt },
+    { type: "banned", active: profile.banned === true || profile.isBanned === true || profile.status === "banned", until: profile.banUntil || profile.bannedUntil || profile.banExpiresAt },
+    { type: "suspended", active: profile.suspended === true || profile.status === "suspended", until: profile.suspendedUntil || profile.suspensionExpiresAt || profile.suspendedExpiresAt || profile.banUntil || profile.bannedUntil || profile.banExpiresAt }
+  ];
+  const block = candidates.find(item => {
+    if (!item.active) return false;
+    const until = timestampMs(item.until || profile.restrictionUntil || profile.expiresAt);
+    return until === null || until > Date.now();
+  });
+  if (!block) return null;
+  const until = timestampMs(block.until || profile.restrictionUntil || profile.expiresAt);
+  return {
+    type: block.type,
+    reason: String(profile.banReason || profile.suspensionReason || profile.deletedReason || profile.reason || "").trim(),
+    until
+  };
+}
+
+function remainingBlockTime(until) {
+  if (!until) return "دون مدة محددة";
+  const ms = until - Date.now();
+  if (ms <= 0) return "انتهت المدة";
+  const days = Math.floor(ms / 86400000);
+  const hours = Math.floor((ms % 86400000) / 3600000);
+  const minutes = Math.max(1, Math.floor((ms % 3600000) / 60000));
+  if (days) return `${days} يوم و${hours} ساعة`;
+  if (hours) return `${hours} ساعة و${minutes} دقيقة`;
+  return `${minutes} دقيقة`;
+}
+
+function signOutBlockedUser(notice, user) {
+  if (!user) return;
+  notice.tokenPromise = user.getIdToken()
+    .then(token => {
+      notice.supportToken = token;
+      return token;
+    })
+    .catch(err => {
+      console.error("[DAMAN] blocked account support token unavailable:", err);
+      return null;
+    });
+  notice.tokenPromise.then(() =>
+    signOut(auth).catch(err => console.error("[DAMAN] blocked account sign-out failed:", err))
+  );
+}
+
+function enterAccountBlock(uid, block) {
+  if (state.blockNotice?.uid === uid) {
+    Object.assign(state.blockNotice, block);
+    if (state.user && !state.blockNotice.signingOut) {
+      const notice = state.blockNotice;
+      notice.signingOut = true;
+      signOutBlockedUser(notice, state.user);
+      if (window.Swal?.isVisible()) Swal.close();
+      render();
+    }
+    return;
+  }
+  const currentUser = state.user;
+  const notice = {
+    uid, ...block, supportToken: null, signingOut: true,
+    tokenPromise: Promise.resolve(null)
+  };
+  state.blockNotice = notice;
+  if (state.notifUnsub) { state.notifUnsub(); state.notifUnsub = null; }
+  if (state.chatsUnsub) { state.chatsUnsub(); state.chatsUnsub = null; }
+  if (state.userNotifsUnsub) { state.userNotifsUnsub(); state.userNotifsUnsub = null; }
+  if (state.profileUnsub) { state.profileUnsub(); state.profileUnsub = null; }
+  if (window.Swal?.isVisible()) Swal.close();
+  setActiveNav("");
+  render();
+  if (currentUser) signOutBlockedUser(notice, currentUser);
+}
+
+async function maybeShowPopupNotification(uid, notifications, userNotifications = {}) {
+  if (state.popupShown || state.popupCheckRunning || state.blockNotice || !state.user || state.user.uid !== uid || !window.Swal) return;
+  state.popupCheckRunning = true;
+  try {
+    const seenSnap = await get(R(`user_notifications/${uid}/seen`));
+    if (!state.user || state.user.uid !== uid || state.popupShown || state.blockNotice) return;
+    const seen = seenSnap.val() || {};
+    const candidates = [
+      ...Object.entries(notifications || {}).map(([id, item]) => [id, item, "notifications"]),
+      ...Object.entries(userNotifications?.notifications || userNotifications || {})
+        .filter(([id]) => id !== "seen")
+        .map(([id, item]) => [id, item, "user_notifications"])
+    ]
+      .filter(([id, n]) => {
+        const expiry = timestampMs(n?.expiresAt || n?.expires || n?.expiryAt);
+        const oncePerUser = n?.oncePerUser !== false;
+        return (n?.mode === "popup" || n?.popup === true)
+          && (!oncePerUser || (!n?.read && !n?.seen && !seen[id]))
+          && (!expiry || expiry > Date.now());
+      })
+      .sort((a, b) => Number(b[1]?.at || b[1]?.createdAt || 0) - Number(a[1]?.at || a[1]?.createdAt || 0));
+    if (!candidates.length) return;
+
+    const [notifId, notif, source] = candidates[0];
+    state.popupShown = true;
+    await Swal.fire({
+      title: esc(notif.title || "إشعار"),
+      html: `<p style="text-align:right;direction:rtl;line-height:1.8">${esc(notif.body || "")}</p>`,
+      icon: "info",
+      showCloseButton: true,
+      showConfirmButton: true,
+      confirmButtonText: "إغلاق",
+      allowOutsideClick: false,
+      allowEscapeKey: false
+    });
+    if (notif.oncePerUser !== false) {
+      const readAt = Date.now();
+      await set(R(`user_notifications/${uid}/seen/${notifId}`), readAt);
+      if (source === "notifications") {
+        await update(R(`notifications/${uid}/${notifId}`), { read: true });
+      }
+    }
+  } catch (err) {
+    console.error("[DAMAN] popup notification failed:", err);
+  } finally {
+    state.popupCheckRunning = false;
+  }
+}
+
+async function openBlockedSupport() {
+  const notice = state.blockNotice;
+  if (!notice || !window.Swal) return;
+  const result = await Swal.fire({
+    title: "مراسلة الدعم",
+    html: `<p style="text-align:right;direction:rtl;margin-bottom:10px">سيتم إرسال معرّف حسابك والسبب المعروض إلى فريق الدعم.</p>
+      <div style="text-align:right;direction:rtl;font-size:12px;color:var(--text-3);margin-bottom:10px">
+        <div>UID: <b dir="ltr">${esc(notice.uid)}</b></div>
+        <div>السبب: ${esc(notice.reason || "غير محدد")}</div>
+      </div>`,
+    input: "textarea",
+    inputLabel: "رسالتك للدعم",
+    inputPlaceholder: "اكتب تفاصيل إضافية (اختياري)",
+    inputAttributes: { maxlength: "1000", "aria-label": "رسالتك للدعم" },
+    showCancelButton: true,
+    confirmButtonText: "إرسال",
+    cancelButtonText: "إلغاء",
+    allowOutsideClick: () => !Swal.isLoading(),
+    preConfirm: async (message) => {
+      try {
+        const token = notice.supportToken || await notice.tokenPromise;
+        if (!token) throw new Error("تعذر تجهيز صلاحية الإرسال. اضغط «التحقق مجدداً» ثم حاول مرة أخرى.");
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 15000);
+        let response;
+        try {
+          response = await fetch(`${FIREBASE_CONFIG.databaseURL}/support_requests.json?auth=${encodeURIComponent(token)}`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              uid: notice.uid,
+              reason: notice.reason || "غير محدد",
+              message: String(message || "").trim().slice(0, 1000),
+              createdAt: Date.now(),
+              status: "open"
+            }),
+            signal: controller.signal
+          });
+        } catch (cause) {
+          throw new Error(cause?.name === "AbortError"
+            ? "انتهت مهلة الإرسال. تحقق من الاتصال وحاول مجدداً."
+            : "تعذر الاتصال بالدعم. تحقق من الإنترنت وحاول مجدداً.");
+        } finally {
+          clearTimeout(timeoutId);
+        }
+        if (!response.ok) {
+          if (response.status === 401) {
+            notice.supportToken = null;
+            throw new Error("انتهت صلاحية الإرسال. اضغط «التحقق مجدداً» ثم أعد المحاولة.");
+          }
+          if (response.status === 403) {
+            throw new Error("قواعد Firebase تمنع إنشاء طلب الدعم. يلزم السماح للمستخدم المسجل بإنشاء طلب يحتوي UID الخاص به في support_requests.");
+          }
+          throw new Error(`تعذر إرسال الطلب (HTTP ${response.status}). حاول مجدداً.`);
+        }
+        notice.supportToken = null;
+        return true;
+      } catch (err) {
+        Swal.showValidationMessage(err.message || "تعذر إرسال الطلب");
+        return false;
+      }
+    }
+  });
+  if (result.isConfirmed) {
+    await Swal.fire({ icon: "success", title: "وصلت رسالتك إلى الدعم", confirmButtonText: "حسناً" });
+  }
+}
+
 function subscribeProfile(uid) {
   if (state.profileUnsub) state.profileUnsub();
   state.profileUnsub = onValue(R("users/" + uid), (snap) => {
+    const hadProfile = state.profile !== null;
     state.profile = snap.val() || null;
     if (state.profile) state.sellers.set(uid, { data: state.profile, at: Date.now() });
     updateHeaderBalance();
+    const block = accountBlockInfo(state.profile) || (!snap.exists() && hadProfile
+      ? { type: "deleted", reason: "تم حذف الحساب.", until: null }
+      : null);
+    if (block) {
+      enterAccountBlock(uid, block);
+      return;
+    }
+    if (state.blockNotice?.uid === uid && !state.blockNotice.signingOut) {
+      state.blockNotice = null;
+      render();
+    }
     if (state.route.name === "me" || state.route.name === "wallet") render();
   });
 }
 
 function subscribeUserBadges(uid) {
+  state.seenNotifIds = new Set();
+  state.notifPrimed = false;
+
   if (state.notifUnsub) state.notifUnsub();
   state.notifUnsub = onValue(query(R("notifications/" + uid), limitToLast(40)), (snap) => {
-    const list = Object.values(snap.val() || {});
-    const unread = list.filter((n) => !n.read).length;
+    const notifications = snap.val() || {};
+    const entries = Object.entries(notifications);
+    const unread = entries.filter(([, n]) => !n.read).length;
     const badge = $("notif-badge");
     if (badge) {
       if (unread > 0) {
@@ -405,6 +1005,31 @@ function subscribeUserBadges(uid) {
         badge.classList.remove("hidden");
       } else badge.classList.add("hidden");
     }
+
+    const newItems = entries
+      .filter(([id, n]) => !n.read && !state.seenNotifIds.has(id))
+      .sort((a, b) => Number(a[1]?.at || 0) - Number(b[1]?.at || 0));
+
+    if (state.notifPrimed && newItems.length && !state.blockNotice) {
+      const [latestId, latest] = newItems[newItems.length - 1];
+      const nType = latest.type === "error" ? "error" : latest.type === "warn" ? "warn" : latest.type === "success" ? "success" : "info";
+      showPushBanner(latest.title || "إشعار جديد", latest.body || "", {
+        type: nType,
+        actionLabel: "عرض",
+        onAction: () => showNotificationsSheet(),
+        duration: 6000
+      });
+      void latestId;
+    }
+    entries.forEach(([id]) => state.seenNotifIds.add(id));
+    state.notifPrimed = true;
+
+    maybeShowPopupNotification(uid, notifications);
+  });
+
+  if (state.userNotifsUnsub) state.userNotifsUnsub();
+  state.userNotifsUnsub = onValue(R(`user_notifications/${uid}`), snap => {
+    maybeShowPopupNotification(uid, {}, snap.val() || {});
   });
 
   if (state.chatsUnsub) state.chatsUnsub();
@@ -455,7 +1080,7 @@ function setupHeaderEvents() {
     btn.addEventListener("click", () => {
       const tab = btn.dataset.tab;
       if (!state.user && tab !== "feed") {
-        toast("سجّل الدخول أولاً", "info"); return;
+        return promptSignup();
       }
       navigate(tab);
     });
@@ -521,10 +1146,33 @@ function renderTicker() {
 
 async function render() {
   clearLive();
+  document.body.classList.toggle("chat-mode", state.route.name === "chat");
+  document.body.classList.toggle("account-blocked", !!state.blockNotice);
   state.renderSeq++;
   applyThemeIcon();
   const appEl = $("app");
   if (!appEl) return;
+
+  if (state.blockNotice) {
+    setActiveNav("");
+    const b = state.blockNotice;
+    appEl.innerHTML = `
+      <section class="account-block-screen" role="alert">
+        <div class="account-block-icon"><i class="fa-solid fa-user-lock" aria-hidden="true"></i></div>
+        <span class="account-block-kicker">حالة الحساب</span>
+        <h1>تم إيقاف الوصول إلى حسابك</h1>
+        <p class="account-block-reason">${esc(b.reason || "تم تقييد هذا الحساب. راسل الدعم لمعرفة التفاصيل.")}</p>
+        <div class="account-block-meta">
+          <div><span>معرّف الحساب</span><b dir="ltr">${esc(b.uid)}</b></div>
+          <div><span>المدة المتبقية</span><b>${esc(remainingBlockTime(b.until))}</b></div>
+        </div>
+        <div class="account-block-actions">
+          <button type="button" class="btn btn-primary" data-action="blocked-support"><i class="fa-solid fa-headset"></i> مراسلة الدعم</button>
+          <button type="button" class="btn btn-ghost" data-action="blocked-login"><i class="fa-solid fa-arrow-rotate-right"></i> التحقق مجدداً</button>
+        </div>
+      </section>`;
+    return;
+  }
 
   if (!state.user) {
     if (["feed", "post"].includes(state.route.name)) {
@@ -532,18 +1180,6 @@ async function render() {
       return renderFeed(appEl, true);
     }
     return renderAuth(appEl);
-  }
-
-  if (state.profile && state.profile.suspended) {
-    setActiveNav("");
-    appEl.innerHTML = `
-      <div class="empty-state">
-        <i class="fa-solid fa-ban"></i>
-        <h3>حسابك موقوف</h3>
-        <p>${esc(state.profile.banReason || "تواصل مع الإدارة.")}</p>
-        <button class="btn btn-ghost mt-2" data-action="signout">تسجيل الخروج</button>
-      </div>`;
-    return;
   }
 
   switch (state.route.name) {
@@ -644,6 +1280,12 @@ const VIP_PERKS = [
   ["fa-gem", "إطار ذهبي لصورتك وإعلاناتك وملفك"]
 ];
 
+function kycStatusPill(status) {
+  if (status === "approved") return `<span class="kyc-status-pill verified"><i class="fa-solid fa-circle-check"></i> موثق</span>`;
+  if (status === "pending") return `<span class="kyc-status-pill pending"><i class="fa-solid fa-clock"></i> قيد المراجعة</span>`;
+  return `<span class="kyc-status-pill unverified"><i class="fa-solid fa-shield"></i> غير موثق</span>`;
+}
+
 async function loadMyLikes() {
   if (!state.user) { state.myLikes = new Set(); return; }
   try { state.myLikes = new Set((await api("/my-likes")).ids || []); }
@@ -651,7 +1293,7 @@ async function loadMyLikes() {
 }
 
 async function toggleLike(postId) {
-  if (!state.user) { toast("سجّل الدخول أولاً", "info"); return; }
+  if (!state.user) return promptSignup();
   try {
     const res = await api("/like", { postId });
     if (res.liked) state.myLikes.add(postId); else state.myLikes.delete(postId);
@@ -718,7 +1360,7 @@ function postCardHtml(p, showStatus = false) {
 
 function bindCards(box) {
   box.querySelectorAll("[data-post-id].post-card").forEach((el) => {
-    const open = () => navigate("post", el.dataset.postId);
+    const open = () => state.user ? navigate("post", el.dataset.postId) : promptSignup();
     el.addEventListener("click", (e) => {
       const like = e.target.closest("[data-like]");
       if (like) return toggleLike(like.dataset.like);
@@ -927,7 +1569,6 @@ async function renderPostDetail(root, postId) {
     await loadMyLikes();
     const isOwner = state.user && state.user.uid === post.sellerId;
     const isFav = state.user ? (await get(R("favorites/" + state.user.uid + "/" + postId))).val() === true : false;
-    const sellerPro = isProUser(seller);
     const vip = isVipPost(state.currentPost);
     const liked = state.myLikes.has(postId);
     if (seq !== state.renderSeq) return;
@@ -981,7 +1622,11 @@ async function renderPostDetail(root, postId) {
             </span>
           </span>
         </button>
-        ${isOwner ? `<div class="safety-note" style="background:var(--info-bg);border-color:var(--info-bd);color:var(--info-tx)"><i class="fa-solid fa-circle-info"></i><div>هذا إعلانك. الحالة: ${esc(post.status || "")}</div></div>` : `
+        ${isOwner ? `<div class="safety-note" style="background:var(--info-bg);border-color:var(--info-bd);color:var(--info-tx)"><i class="fa-solid fa-circle-info"></i><div>هذا إعلانك. الحالة: ${esc(post.status || "")}</div></div>
+        <div class="seller-quick-actions">
+          <button type="button" class="btn btn-ghost" data-action="seller-edit-post" data-post-id="${esc(postId)}"><i class="fa-solid fa-pen"></i> تعديل الإعلان</button>
+          <button type="button" class="btn btn-danger" data-action="seller-delete-post" data-post-id="${esc(postId)}"><i class="fa-solid fa-trash"></i> حذف الإعلان</button>
+        </div>` : `
         <div class="action-bar">
           <button type="button" class="btn btn-ghost" data-action="chat-post" data-post-id="${esc(postId)}"><i class="fa-solid fa-comment"></i> دردشة</button>
           <button type="button" class="btn btn-ghost" data-action="toggle-fav" data-post-id="${esc(postId)}"><i class="fa-${isFav ? "solid" : "regular"} fa-bookmark"></i> ${isFav ? "محفوظ" : "حفظ"}</button>
@@ -992,9 +1637,7 @@ async function renderPostDetail(root, postId) {
       ${!isOwner && post.status === "active" ? `<div class="post-detail-spacer"></div>
       <button type="button" class="fixed-buy-btn" data-action="buy-post" data-post-id="${esc(postId)}"><i class="fa-solid fa-shield-halved"></i> شراء الآن (${fmtSDG(post.price)})</button>` : ""}`;
 
-    $("preview-all")?.addEventListener("click", () => {
-      if (window.Swal) Swal.fire({ html: `<div class="preview-list">${photos.map((u) => `<img src="${esc(u)}" alt="">`).join("")}</div>`, showConfirmButton: false, showCloseButton: true, width: "96%" });
-    });
+    $("preview-all")?.addEventListener("click", () => openLightbox(photos, state.galleryIndex));
     root.querySelector("[data-like]")?.addEventListener("click", () => toggleLike(postId));
     if (state.user && !isOwner && post.status === "active") api("/track-view", { postId }).catch(() => {});
 
@@ -1009,8 +1652,7 @@ async function renderPostDetail(root, postId) {
       });
     });
     $("gallery-img")?.addEventListener("click", () => {
-      if (!photos.length) return;
-      if (window.Swal) Swal.fire({ imageUrl: photos[state.galleryIndex], showConfirmButton: false, showCloseButton: true, background: "#0a0a0a" });
+      if (photos.length) openLightbox(photos, state.galleryIndex);
     });
     root.querySelector("[data-seller-id]")?.addEventListener("click", () => {
       if (!state.user) return toast("سجّل الدخول أولاً", "info");
@@ -1023,8 +1665,43 @@ async function renderPostDetail(root, postId) {
 }
 
 /* ═══ 15) Add Post ═══ */
+/* ═══ Guest / verification gates ═══ */
+function updateAuthHeader() {
+  const guest = !state.user;
+  $("btn-signup")?.classList.toggle("hidden", !guest);
+  $("btn-notifications")?.classList.toggle("hidden", guest);
+  $("btn-support")?.classList.toggle("hidden", guest);
+}
+
+function promptSignup() {
+  if (!window.Swal) return toast("أنشئ حساباً أولاً", "info");
+  Swal.fire({
+    title: "أنشئ حساباً أولاً",
+    text: "يمكنك تصفح الإعلانات كزائر. للشراء والمراسلة والنشر تحتاج إلى حساب.",
+    showCancelButton: true, confirmButtonText: "إنشاء حساب", cancelButtonText: "متابعة التصفح",
+    preConfirm: () => { signInWithGoogle(); }
+  });
+}
+
+/* Returns true only if the account is verified; otherwise draws the notice in place of the form */
+async function ensureCanPublish(root) {
+  const seq = state.renderSeq;
+  const u = (await get(R("users/" + state.user.uid))).val() || {};
+  if (seq !== state.renderSeq) return false;
+  if (u.verified === true) return true;
+  const pending = u.kycStatus === "pending";
+  root.innerHTML = `
+    <div class="card" style="text-align:center">
+      <h2 class="card-title" style="justify-content:center"><i class="fa-solid ${pending ? "fa-clock" : "fa-shield-halved"}"></i> ${pending ? "طلب التوثيق قيد المراجعة" : "وثّق حسابك لنشر إعلان"}</h2>
+      <p style="margin:12px 0;line-height:1.8">${pending ? "ستتمكن من نشر الإعلانات بعد قبول طلبك." : "النشر متاح للحسابات الموثقة فقط. الشراء والإيداع والسحب وبقية الخدمات تعمل كالمعتاد."}</p>
+      <a class="btn btn-primary btn-block btn-lg" href="kyc.html"><i class="fa-solid fa-circle-check"></i> ${pending ? "متابعة حالة التوثيق" : "توثيق الحساب"}</a>
+    </div>`;
+  return false;
+}
+
 async function renderAddPost(root) {
   setActiveNav("add");
+  if (!await ensureCanPublish(root)) return;
   await loadSettings();
   const games = Array.isArray(state.settings.games) && state.settings.games.length ? state.settings.games : ALLOWED_GAMES_FALLBACK;
   const servers = Array.isArray(state.settings.servers) ? state.settings.servers : [];
@@ -1076,6 +1753,8 @@ async function renderAddPost(root) {
     if (desc.length < 10) return alertErr("الوصف قصير جداً");
     if (desc.length > 2000) return alertErr("الوصف طويل جداً");
 
+    if (!await ensureCanPublish(root)) return;
+
     const btn = $("add-submit");
     btn.disabled = true;
     btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> جارٍ النشر...`;
@@ -1123,16 +1802,28 @@ function drawAddImages() {
   });
 }
 
-/* ═══ 16) Chats List ═══ */
+/* ═══ 16) Chats List (Pin + Delete) ═══ */
+function getPinnedChats(uid) {
+  try { return new Set(JSON.parse(localStorage.getItem("daman-pinned-" + uid) || "[]")); }
+  catch { return new Set(); }
+}
+function setPinnedChats(uid, setObj) {
+  try { localStorage.setItem("daman-pinned-" + uid, JSON.stringify([...setObj])); }
+  catch {}
+}
+
 function renderChatsList(root) {
   setActiveNav("chats");
   if (!state.user) return navigate("feed");
   root.innerHTML = `<div class="spinner"></div>`;
+  const uid = state.user.uid;
 
-  const unsub = onValue(R("user_chats/" + state.user.uid), (snap) => {
+  const unsub = onValue(R("user_chats/" + uid), (snap) => {
     const map = snap.val() || {};
-    const list = Object.entries(map).map(([chatId, c]) => ({ chatId, ...c }))
-      .sort((a, b) => (b.lastAt || 0) - (a.lastAt || 0));
+    const pinned = getPinnedChats(uid);
+    const list = Object.entries(map)
+      .map(([chatId, c]) => ({ chatId, ...c, isPinned: pinned.has(chatId) || !!c.pinned }))
+      .sort((a, b) => (b.isPinned - a.isPinned) || ((b.lastAt || 0) - (a.lastAt || 0)));
 
     if (!list.length) {
       root.innerHTML = `<div class="empty-state"><i class="fa-regular fa-comments"></i><h3>لا توجد محادثات</h3><p>ابدأ بشراء إعلان أو مراسلة بائع من صفحة الإعلان.</p></div>`;
@@ -1140,24 +1831,61 @@ function renderChatsList(root) {
     }
 
     root.innerHTML = `<div class="chats-list">${list.map((c) => `
-      <button type="button" class="chat-row" data-chat-id="${esc(c.chatId)}">
-        <div class="chat-row-avatar">${esc((c.otherName || "؟").charAt(0))}</div>
-        <div class="chat-row-info">
-          <div class="chat-row-name">${esc(c.otherName || "مستخدم")}</div>
-          <div class="chat-row-preview">${esc(c.lastMessage || "—")}</div>
+      <div class="chat-row-wrap">
+        <button type="button" class="chat-row ${c.isPinned ? "pinned" : ""}" data-chat-id="${esc(c.chatId)}">
+          <div class="chat-row-avatar">${esc((c.otherName || "؟").charAt(0))}</div>
+          <div class="chat-row-info">
+            <div class="chat-row-name">${c.isPinned ? `<i class="fa-solid fa-thumbtack" style="color:var(--brand-bright);margin-left:4px;font-size:11px"></i>` : ""}${esc(c.otherName || "مستخدم")}</div>
+            <div class="chat-row-preview">${esc(c.lastMessage || "—")}</div>
+          </div>
+          <div class="chat-row-meta">
+            <span class="chat-row-time">${c.lastAt ? timeAgo(c.lastAt) : ""}</span>
+            ${Number(c.unread || 0) > 0 ? `<span class="unread-badge">${Number(c.unread)}</span>` : ""}
+          </div>
+        </button>
+        <div class="chat-row-tools">
+          <button type="button" class="chat-tool-btn ${c.isPinned ? "active" : ""}" data-pin-chat="${esc(c.chatId)}" title="تثبيت" aria-label="تثبيت المحادثة"><i class="fa-solid fa-thumbtack"></i></button>
+          <button type="button" class="chat-tool-btn del" data-del-chat="${esc(c.chatId)}" title="حذف" aria-label="حذف المحادثة"><i class="fa-solid fa-trash"></i></button>
         </div>
-        <div class="chat-row-meta">
-          <span class="chat-row-time">${c.lastAt ? timeAgo(c.lastAt) : ""}</span>
-          ${Number(c.unread || 0) > 0 ? `<span class="unread-badge">${Number(c.unread)}</span>` : ""}
-        </div>
-      </button>`).join("")}</div>`;
-    const rows = [...root.querySelectorAll("[data-chat-id]")];
-    rows.forEach((el) => el.addEventListener("click", () => navigate("chat", el.dataset.chatId)));
-    rows.forEach((row, i) => getSeller(list[i].otherId).then((u) => {
-      if (!isProUser(u) || !row.isConnected) return;
-      row.classList.add("vip");
-      row.querySelector(".chat-row-avatar")?.classList.add("vip-frame");
-      row.querySelector(".chat-row-name")?.insertAdjacentHTML("beforeend", " " + VIP_BADGE);
+      </div>`).join("")}</div>`;
+
+    root.querySelectorAll("[data-chat-id].chat-row").forEach((el) => {
+      el.addEventListener("click", () => navigate("chat", el.dataset.chatId));
+    });
+
+    root.querySelectorAll("[data-pin-chat]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const id = btn.dataset.pinChat;
+        const cur = getPinnedChats(uid);
+        if (cur.has(id)) cur.delete(id); else cur.add(id);
+        setPinnedChats(uid, cur);
+        renderChatsList(root);
+      });
+    });
+
+    root.querySelectorAll("[data-del-chat]").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const id = btn.dataset.delChat;
+        if (!await confirmBox("حذف المحادثة من قائمتك؟", "لن يتم حذف سجل النزاعات الرسمي.")) return;
+        try {
+          await remove(R(`user_chats/${uid}/${id}`));
+          const cur = getPinnedChats(uid);
+          cur.delete(id);
+          setPinnedChats(uid, cur);
+          toast("تم حذف المحادثة");
+        } catch (err) { alertErr(err.message); }
+      });
+    });
+
+    const rows = [...root.querySelectorAll(".chat-row-wrap")];
+    rows.forEach((wrap, i) => getSeller(list[i].otherId).then((u) => {
+      if (!isProUser(u) || !wrap.isConnected) return;
+      const row = wrap.querySelector(".chat-row");
+      row?.classList.add("vip");
+      row?.querySelector(".chat-row-avatar")?.classList.add("vip-frame");
+      row?.querySelector(".chat-row-name")?.insertAdjacentHTML("beforeend", " " + VIP_BADGE);
     }));
   });
   state.unsubs.push(unsub);
@@ -1196,6 +1924,7 @@ async function renderChat(root, chatId) {
             <div class="chat-name">${esc(otherName)} ${isProUser(otherUser) ? VIP_BADGE : ""}</div>
             <div class="chat-sub" id="chat-deal-sub">محادثة</div>
           </div>
+          ${chat.postId && isBuyer && !chat.dealId ? `<button type="button" class="chat-deal-cta" data-action="buy-post" data-post-id="${esc(chat.postId)}"><i class="fa-solid fa-shield-halved"></i> فتح الصفقة</button>` : ""}
         </div>
         <div class="deal-bar hidden" id="deal-bar"></div>
         <div class="chat-messages" id="chat-messages"></div>
@@ -1225,7 +1954,7 @@ async function renderChat(root, chatId) {
         const dealStatus = currentDeal?.status || "pre";
         if (["held", "delivered", "pre"].includes(dealStatus)) {
           try { await sendChatMessage("DMNKEY1:" + buyerKeyRecord.pubB64, "text"); }
-          catch (e) { }
+          catch {}
         }
       }
     }
@@ -1244,6 +1973,7 @@ async function renderChat(root, chatId) {
         if (!currentDeal) return;
         currentDeal.id = chat.dealId;
         drawDealBar();
+        drawMessages();
       }, (err) => {
         console.warn("[DAMAN] deal read failed:", err.message);
       });
@@ -1258,7 +1988,7 @@ async function renderChat(root, chatId) {
       const mref = push(R(`chats/${chatId}/messages`));
       const now = Date.now();
       const other = isBuyer ? chat.sellerId : chat.buyerId;
-      const preview = type === "image" ? "📷 صورة" : String(text).slice(0, 80);
+      const preview = type === "image" ? "📷 صورة" : String(text).startsWith("DMNOFFER1:") ? "🏷️ عرض تعديل مبلغ" : String(text).slice(0, 80);
       const updates = {
         [`chats/${chatId}/messages/${mref.key}`]: { text: String(text).slice(0, 4000), senderId: uid, at: now, type },
         [`chats/${chatId}/adminRead`]: false,
@@ -1290,24 +2020,38 @@ async function renderChat(root, chatId) {
         const txt = String(m.text || "");
         if (t === "system" || m.senderId === "system") return `<div class="msg-system"><div class="msg-system-bubble">${esc(txt)}</div></div>`;
         if (t === "admin") return `<div class="msg-admin"><div class="msg-admin-bubble">${esc(txt)}</div></div>`;
-        if (txt.startsWith("DMNKEY1:")) return `<div class="msg-system"><div class="msg-system-bubble">🔑 مفتاح تشفير المشتري (ECDH)</div></div>`;
+        if (txt.startsWith("DMNKEY1:")) return `<div class="msg-system"><div class="msg-system-bubble subtle">🔑 تم تجهيز مفتاح التشفير</div></div>`;
         if (txt.startsWith("DMNENC1:")) {
           if (isBuyer) {
-            return `<div class="msg-row ${mine ? "me" : "other"}"><div class="msg-bubble encrypted">🔐 رسالة مشفّرة من البائع<br><button type="button" class="btn btn-primary btn-sm mt-1" data-action="decrypt-msg" data-msg-id="${esc(m.id)}"><i class="fa-solid fa-unlock"></i> فك التشفير وعرض البيانات</button></div></div>`;
+            return `<div class="msg-row ${mine ? "me" : "other"}"><div class="handover-card"><div class="handover-card-title"><i class="fa-solid fa-key"></i> حزمة نقل ملكية مشفّرة</div><div style="font-size:11px;color:var(--text-3);margin-bottom:6px">مشفّرة محلياً ولا يراها الدعم.</div><button type="button" class="btn btn-primary btn-sm" data-action="decrypt-msg" data-msg-id="${esc(m.id)}"><i class="fa-solid fa-unlock"></i> فك التشفير وعرض البيانات</button></div></div>`;
           }
-          return `<div class="msg-row ${mine ? "me" : "other"}"><div class="msg-bubble encrypted">🔐 رسالة مشفّرة (لا يمكن قراءتها إلا من المشتري)</div></div>`;
+          return `<div class="msg-row ${mine ? "me" : "other"}"><div class="handover-card"><div class="handover-card-title"><i class="fa-solid fa-lock"></i> تم إرسال بيانات الحساب مشفّرة</div><div style="font-size:11px;color:var(--text-3)">بانتظار فتح المشتري وتأكيد الاستلام.</div></div></div>`;
+        }
+        if (txt.startsWith("DMNOFFER1:")) {
+          const offerAmt = Number(txt.slice("DMNOFFER1:".length)) || 0;
+          const canAccept = !mine && currentDeal && ["held", "delivered"].includes(currentDeal.status) && !currentDeal.transferOpenedAt;
+          return `<div class="msg-row ${mine ? "me" : "other"}"><div class="offer-card"><div><i class="fa-solid fa-tags"></i> عرض تعديل المبلغ: <b>${fmtSDG(offerAmt)}</b></div>${canAccept ? `<button type="button" class="btn btn-warn btn-sm mt-1" data-action="accept-offer" data-amount="${offerAmt}">اعتماد السعر الجديد</button>` : ""}</div></div>`;
         }
         if (t === "image" && safeImg(txt)) {
           return `<div class="msg-row ${mine ? "me" : "other"}"><div class="msg-bubble ${mine ? "me" : "other"}"><img src="${esc(txt)}" alt="صورة" data-action="zoom-img" data-url="${esc(txt)}"><span class="msg-time">${timeAgo(m.at)}</span></div></div>`;
         }
         return `<div class="msg-row ${mine ? "me" : "other"}"><div class="msg-bubble ${mine ? "me" : "other"}">${esc(txt)}<span class="msg-time">${timeAgo(m.at)}</span></div></div>`;
       }).join("");
+
       box.querySelectorAll('[data-action="decrypt-msg"]').forEach((btn) => {
         btn.addEventListener("click", () => decryptAndShow(btn.dataset.msgId));
       });
       box.querySelectorAll('[data-action="zoom-img"]').forEach((img) => {
-        img.addEventListener("click", () => {
-          if (window.Swal) Swal.fire({ imageUrl: img.dataset.url, showConfirmButton: false, showCloseButton: true, background: "#0a0a0a" });
+        img.addEventListener("click", () => openLightbox([img.dataset.url], 0));
+      });
+      box.querySelectorAll('[data-action="accept-offer"]').forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const newAmount = Number(btn.dataset.amount || 0);
+          if (!await confirmBox("اعتماد السعر الجديد؟", fmtSDG(newAmount))) return;
+          try {
+            await api("/deal-price-update", { chatId, amount: newAmount });
+            toast("تم تحديث مبلغ الصفقة");
+          } catch (e) { alertErr(e.message); }
         });
       });
       box.scrollTop = box.scrollHeight;
@@ -1336,7 +2080,9 @@ async function renderChat(root, chatId) {
             }
           });
         }
-      } catch (e) { alertErr("تعذر فك التشفير — قد تكون الرسالة مشفّرة بمفتاح قديم لجهاز آخر. اطلب من البائع إعادة الإرسال."); }
+      } catch {
+        alertErr("تعذر فك التشفير — قد تكون الرسالة مشفّرة بمفتاح قديم لجهاز آخر. اطلب من البائع إعادة الإرسال.");
+      }
     }
 
     function drawDealBar() {
@@ -1361,6 +2107,9 @@ async function renderChat(root, chatId) {
         timerHtml = `<div class="deal-timer" data-timer="48h" data-until="${autoRelease}"><i class="fa-solid fa-clock"></i> <span>${formatCountdown(autoRelease - Date.now())}</span> قبل التحويل التلقائي</div>`;
       }
 
+      const canCancelBuyer = isBuyer && ["held", "delivered"].includes(status) && !d.transferOpenedAt;
+      const canNegotiate = ["held", "delivered"].includes(status) && !d.transferOpenedAt;
+
       let actions = "";
       if (status === "held") {
         if (isSeller) actions = `<button type="button" class="btn btn-primary" data-action="open-handover"><i class="fa-solid fa-key"></i> نقل الملكية (إرسال مشفّر)</button>`;
@@ -1384,6 +2133,9 @@ async function renderChat(root, chatId) {
         actions = `<div class="safety-note" style="margin:0"><i class="fa-solid fa-circle-info"></i><div>حالة الصفقة: ${esc(dealStatusLabel(status))}</div></div>`;
       }
 
+      if (canNegotiate) actions += `<button type="button" class="btn btn-ghost btn-sm" data-action="propose-price"><i class="fa-solid fa-tags"></i> تعديل المبلغ</button>`;
+      if (canCancelBuyer) actions += `<button type="button" class="btn btn-danger btn-sm" data-action="cancel-deal"><i class="fa-solid fa-xmark"></i> إلغاء المعاملة</button>`;
+
       bar.innerHTML = `
         <div class="flex-between mb-1"><b style="font-size:13px">صفقة #${esc(String(d.id).slice(0, 6))}</b><span style="font-size:14px;font-weight:900;color:var(--success-tx)">${fmtSDG(d.amount)}</span></div>
         <div class="deal-steps">${steps.map((s, i) => `<div class="deal-step ${i < curIdx ? "done" : ""} ${i === curIdx && !["disputed", "refunded", "cancelled"].includes(status) ? "active" : ""}"><div class="deal-step-circle">${i < curIdx ? `<i class="fa-solid fa-check"></i>` : i + 1}</div><span class="deal-step-label">${s.label}</span></div>`).join("")}</div>
@@ -1398,6 +2150,36 @@ async function renderChat(root, chatId) {
           if (window.Swal) Swal.close();
           toast("تم تأكيد الاستلام");
         } catch (e) { if (window.Swal) Swal.close(); alertErr(e.message); }
+      });
+
+      bar.querySelector('[data-action="cancel-deal"]')?.addEventListener("click", async () => {
+        if (!await confirmBox("إلغاء المعاملة؟", "متاح للمشتري قبل فتح بيانات الحساب فقط.")) return;
+        try {
+          if (window.Swal) Swal.fire({ title: "جارٍ الإلغاء...", didOpen: () => Swal.showLoading(), showConfirmButton: false });
+          await api("/cancel-deal", { chatId });
+          if (window.Swal) Swal.close();
+          toast("تم إلغاء المعاملة");
+        } catch (e) { if (window.Swal) Swal.close(); alertErr(e.message); }
+      });
+
+      bar.querySelector('[data-action="propose-price"]')?.addEventListener("click", async () => {
+        if (!window.Swal) return;
+        const r = await Swal.fire({
+          title: "اقتراح تعديل مبلغ الحساب",
+          input: "number",
+          inputValue: String(d.amount || ""),
+          inputAttributes: { min: "100", step: "1" },
+          showCancelButton: true,
+          confirmButtonText: "إرسال العرض",
+          cancelButtonText: "إلغاء"
+        });
+        if (!r.isConfirmed) return;
+        const amt = parseInt(r.value, 10);
+        if (!Number.isInteger(amt) || amt < 100) return alertErr("أدخل مبلغاً صحيحاً");
+        try {
+          await sendChatMessage("DMNOFFER1:" + amt, "text");
+          toast("تم إرسال عرض السعر");
+        } catch (e) { alertErr(e.message); }
       });
 
       bar.querySelectorAll('[data-action="open-handover"]').forEach((b) => b.addEventListener("click", () => openHandoverModal()));
@@ -1502,7 +2284,9 @@ async function renderChat(root, chatId) {
       const inp = $("chat-input");
       const txt = inp?.value.trim();
       if (!txt) return;
-      if (txt.startsWith("DMNKEY1:") || txt.startsWith("DMNENC1:")) return alertErr("لا يمكن إرسال بادئات محجوزة");
+      if (txt.startsWith("DMNKEY1:") || txt.startsWith("DMNENC1:") || txt.startsWith("DMNOFFER1:")) {
+        return alertErr("لا يمكن إرسال بادئات محجوزة");
+      }
       inp.value = "";
       try { await sendChatMessage(txt, "text"); }
       catch (e) { alertErr(e.message); }
@@ -1768,7 +2552,7 @@ async function renderProfile(root, uid) {
         <button type="button" class="menu-item" id="me-edit"><span class="menu-icon"><i class="fa-solid fa-user-pen"></i></span><span>تعديل الملف</span></button>
         <button type="button" class="menu-item" id="me-notifs"><span class="menu-icon"><i class="fa-solid fa-bell"></i></span><span>الإشعارات</span></button>
         <button type="button" class="menu-item" id="me-favs"><span class="menu-icon"><i class="fa-solid fa-bookmark"></i></span><span>المفضلة (الإعلانات المحفوظة)</span></button>
-        <a class="menu-item" href="kyc.html"><span class="menu-icon"><i class="fa-solid fa-headset"></i></span><span>الدعم الفني والتوثيق — ${u.kycStatus === "approved" ? "موثق" : u.kycStatus === "pending" ? "قيد المراجعة" : "غير موثق"}</span></a>
+        <a class="menu-item" href="kyc.html"><span class="menu-icon"><i class="fa-solid fa-headset"></i></span><span>الدعم الفني والتوثيق</span>${kycStatusPill(u.kycStatus)}</a>
         <button type="button" class="menu-item danger" data-action="signout"><span class="menu-icon"><i class="fa-solid fa-right-from-bracket"></i></span><span>تسجيل الخروج</span></button>
       </div>` : ""}
       <h2 class="profile-section-title"><i class="fa-solid fa-store"></i> ${own ? "طلباتي وإعلاناتي" : "إعلانات البائع"} <span class="count">(${posts.length})</span></h2>
@@ -1857,9 +2641,7 @@ async function openEditProfile() {
     try {
       await update(R("users/" + state.user.uid), r.value);
       toast("تم حفظ الملف");
-    } catch (e2) {
-      alertErr(e.message);
-    }
+    } catch { alertErr(e.message); }
   }
 }
 
@@ -1945,7 +2727,7 @@ async function signInWithGoogle() {
     }
     if (err.code === "auth/unauthorized-domain") {
       state.signingIn = false;
-      alertErr("النطاق غير مصرّح به في Firebase Auth. أضف damanp2p.pages.dev في Authorized Domains.");
+      alertErr("النطاق غير مصرّح به في Firebase Auth. أضف نطاق النشر الفعلي في Authorized Domains.");
       return null;
     }
     if (err.code === "auth/operation-not-allowed") {
@@ -1970,11 +2752,65 @@ document.addEventListener("click", async (e) => {
   if (!t) return;
   const action = t.dataset.action;
 
+  if (action === "blocked-support") { await openBlockedSupport(); return; }
+  if (action === "blocked-login") {
+    if (state.blockNotice) state.blockNotice.signingOut = false;
+    await signInWithGoogle();
+    return;
+  }
+
   if (action === "google-signin") { await signInWithGoogle(); return; }
 
   if (action === "signout") {
     if (!await confirmBox("تسجيل الخروج؟")) return;
     try { await signOut(auth); } catch {}
+    return;
+  }
+
+  if (action === "seller-edit-post") {
+    const postId = t.dataset.postId;
+    if (!state.user || !window.Swal) return;
+    const snap = await get(R("posts/" + postId));
+    const post = snap.val();
+    if (!post || post.sellerId !== state.user.uid) return alertErr("لا يمكنك تعديل هذا الإعلان");
+    const r = await Swal.fire({
+      title: "تعديل الإعلان",
+      html: `<div style="text-align:right;direction:rtl">
+        <label>السعر (ج)</label>
+        <input id="ed-price" type="number" class="swal2-input" value="${esc(post.price || "")}" min="100">
+        <label>السيرفر</label>
+        <input id="ed-server" class="swal2-input" value="${esc(post.server || "")}" maxlength="40">
+        <label>الوصف</label>
+        <textarea id="ed-desc" class="swal2-textarea" maxlength="2000">${esc(post.desc || "")}</textarea>
+      </div>`,
+      showCancelButton: true, confirmButtonText: "حفظ التعديلات", cancelButtonText: "إلغاء",
+      preConfirm: () => {
+        const price = parseInt(document.getElementById("ed-price").value, 10);
+        const server = document.getElementById("ed-server").value.trim();
+        const desc = document.getElementById("ed-desc").value.trim();
+        if (!Number.isInteger(price) || price < 100) { Swal.showValidationMessage("أدخل سعراً صحيحاً"); return false; }
+        if (desc.length < 10) { Swal.showValidationMessage("الوصف قصير جداً"); return false; }
+        return { price, server: server.slice(0, 40), desc: desc.slice(0, 2000) };
+      }
+    });
+    if (!r.isConfirmed || !r.value) return;
+    try {
+      await update(R("posts/" + postId), { ...r.value, updatedAt: Date.now() });
+      toast("تم تحديث الإعلان");
+      render();
+    } catch (err) { alertErr(err.message); }
+    return;
+  }
+
+  if (action === "seller-delete-post") {
+    const postId = t.dataset.postId;
+    if (!state.user) return;
+    if (!await confirmBox("حذف الإعلان نهائياً؟", "لن يظهر في السوق بعد الحذف.")) return;
+    try {
+      await remove(R("posts/" + postId));
+      toast("تم حذف الإعلان");
+      navigate("me");
+    } catch (err) { alertErr(err.message); }
     return;
   }
 
@@ -2071,9 +2907,15 @@ function boot() {
   onAuthStateChanged(auth, async (user) => {
     if (state.profileUnsub) { state.profileUnsub(); state.profileUnsub = null; }
     if (state.notifUnsub) { state.notifUnsub(); state.notifUnsub = null; }
+    if (state.userNotifsUnsub) { state.userNotifsUnsub(); state.userNotifsUnsub = null; }
     if (state.chatsUnsub) { state.chatsUnsub(); state.chatsUnsub = null; }
 
     state.user = user || null;
+    if (user && state.blockNotice?.uid === user.uid) {
+      state.blockNotice.signingOut = false;
+    } else if (user && state.blockNotice?.uid !== user.uid) {
+      state.blockNotice = null;
+    }
     state.profile = null;
     state.sellers.clear();
     state.myLikes = new Set();
@@ -2092,6 +2934,7 @@ function boot() {
       }
     }
     updateHeaderBalance();
+    updateAuthHeader();
     render();
   });
 }
