@@ -107,7 +107,10 @@ async function renderCurrentView() {
   const allowed = tabs.some(([k]) => k === name) || (name === "chat" && tabs.some(([k]) => k === "chats"));
   if (!allowed) return navigate("dash");
 
+  if (state.view !== name) window.__adminClearSelection?.();
+
   if (name === "chat") {
+    state.view = name;
     $("panel-root").classList.add("hidden");
     if (typeof window.__damanOpenChat === "function") await window.__damanOpenChat(param);
     return;
@@ -129,14 +132,8 @@ async function renderCurrentView() {
       <i class="fa-solid ${icon}"></i><span>${l}</span>${badge}
     </button>`;
   };
-  const primaryKeys = ["dash", "users", "posts", "deals", "chats"];
-  const primaryTabs = primaryKeys.map(key => tabs.find(([k]) => k === key)).filter(Boolean);
-  const extraTabs = tabs.filter(([key]) => !primaryKeys.includes(key));
-  const moreTab = extraTabs.length ? `<button class="nav-icon mobile-more-toggle" type="button" aria-expanded="false" aria-controls="more-tabs" onclick="window.__damanToggleMoreTabs(this)"><i class="fa-solid fa-ellipsis"></i><span>المزيد</span></button>` : "";
-  const extraMarkup = extraTabs.length
-    ? `<div id="more-tabs" class="more-tabs hidden" role="menu">${extraTabs.map(([k, l, icon]) => `<button class="nav-icon ${k === name ? "active" : ""}" role="menuitem" onclick="window.__damanNavigate('${k}')"><i class="fa-solid ${icon}"></i><span>${l}</span></button>`).join("")}</div>`
-    : "";
-  $("tabs-inner").innerHTML = `<div class="desktop-tab-list">${tabs.map(renderTab).join("")}</div><div class="mobile-tab-list">${primaryTabs.map(renderTab).join("")}${moreTab}</div>${extraMarkup}`;
+  $("tabs-inner").innerHTML = `<div class="desktop-tab-list">${tabs.map(renderTab).join("")}</div>`;
+  $("tabs-inner").querySelector(".nav-icon.active")?.scrollIntoView({ block: "nearest", inline: "center" });
 
   $("panel-root").innerHTML = Array(3).fill(`
     <div class="card" style="margin-bottom:8px">
