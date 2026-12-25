@@ -196,20 +196,20 @@ export function filterBar(view, statuses, { showDate = true, showSearch = true }
   const f = state.filters[view] || {};
   const dFrom = f.dFrom || "";
   const dTo = f.dTo || "";
-  const options = statuses.map(([v, l], i) =>
-    `<option value="${v}" ${(f.st !== undefined ? f.st === v : i === 0) ? "selected" : ""}>${l}</option>`
+  const filters = statuses.map(([v, l], i) =>
+    `<button type="button" class="filter-chip ${(f.st !== undefined ? f.st === v : i === 0) ? "active" : ""}" aria-pressed="${f.st !== undefined ? f.st === v : i === 0}" onclick="setFilter('${view}','st','${v}')">${l}</button>`
   ).join("");
   return `
-    <div class="card" style="padding:10px;margin-bottom:12px;">
-      <div style="display:flex;flex-direction:column;gap:8px;">
-        <div style="display:flex;flex-wrap:wrap;gap:8px;">
-          <select onchange="setFilter('${view}','st',this.value)" style="margin:0;flex:0 0 auto;min-width:120px;">${options}</select>
+    <div class="card filter-card">
+      <div class="filter-layout">
+        <div class="filter-chips" role="group" aria-label="تصفية حسب الحالة">${filters}</div>
+        <div class="filter-search-row">
           ${showSearch ? `<div style="position:relative;flex:1;min-width:160px;">
               <i class="fa-solid fa-magnifying-glass" style="position:absolute;right:12px;top:50%;transform:translateY(-50%);color:var(--text-4);font-size:12px;"></i>
-              <input placeholder="بحث..." value="${esc(f.q || "")}" onchange="setFilter('${view}','q',this.value)" style="margin:0;padding-right:34px;">
+              <input placeholder="بحث..." value="${esc(f.q || "")}" oninput="window.__adminDebouncedFilter('${view}','q',this.value)" style="margin:0;padding-right:34px;">
             </div>` : ""}
         </div>
-        ${showDate ? `<div style="display:flex;gap:6px;align-items:center;font-size:11px;">
+        ${showDate ? `<div class="filter-date-row">
           <span style="color:var(--text-3);font-weight:800;white-space:nowrap;">من:</span>
           <input type="date" value="${dFrom}" onchange="setFilter('${view}','dFrom',this.value)" style="margin:0;padding:6px 8px;font-size:11px;">
           <span style="color:var(--text-3);font-weight:800;white-space:nowrap;">إلى:</span>

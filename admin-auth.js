@@ -28,10 +28,12 @@ const ALL_TABS = [
   ["reports",     "التقارير",       "fa-flag"],
   ["chats",       "الدردشات",       "fa-comments"],
   ["notify",      "الإشعارات",      "fa-bell"],
+  ["support_requests", "طلبات الدعم", "fa-life-ring"],
   ["payment",     "طرق الدفع",      "fa-credit-card"],
   ["promos",      "الكوبونات",      "fa-ticket"],
   ["settings",    "الإعدادات",      "fa-gear"],
-  ["logs",        "السجل",          "fa-clipboard-list"]
+  ["logs",        "سجل التدقيق",    "fa-clipboard-list"],
+  ["kill_switches", "مفاتيح الطوارئ", "fa-triangle-exclamation"]
 ];
 
 function getTabsForRole(role) {
@@ -127,7 +129,14 @@ async function renderCurrentView() {
       <i class="fa-solid ${icon}"></i><span>${l}</span>${badge}
     </button>`;
   };
-  $("tabs-inner").innerHTML = tabs.map(renderTab).join("");
+  const primaryKeys = ["dash", "users", "posts", "deals", "chats"];
+  const primaryTabs = primaryKeys.map(key => tabs.find(([k]) => k === key)).filter(Boolean);
+  const extraTabs = tabs.filter(([key]) => !primaryKeys.includes(key));
+  const moreTab = extraTabs.length ? `<button class="nav-icon mobile-more-toggle" type="button" aria-expanded="false" aria-controls="more-tabs" onclick="window.__damanToggleMoreTabs(this)"><i class="fa-solid fa-ellipsis"></i><span>المزيد</span></button>` : "";
+  const extraMarkup = extraTabs.length
+    ? `<div id="more-tabs" class="more-tabs hidden" role="menu">${extraTabs.map(([k, l, icon]) => `<button class="nav-icon ${k === name ? "active" : ""}" role="menuitem" onclick="window.__damanNavigate('${k}')"><i class="fa-solid ${icon}"></i><span>${l}</span></button>`).join("")}</div>`
+    : "";
+  $("tabs-inner").innerHTML = `<div class="desktop-tab-list">${tabs.map(renderTab).join("")}</div><div class="mobile-tab-list">${primaryTabs.map(renderTab).join("")}${moreTab}</div>${extraMarkup}`;
 
   $("panel-root").innerHTML = Array(3).fill(`
     <div class="card" style="margin-bottom:8px">
@@ -244,7 +253,23 @@ async function initAdmin(adminInfo) {
 }
 
 /* ═══ Public functions for views ═══ */
-window.__damanNavigate = (name, param) => navigate(name, param);
+window.__damanNavigate = (name, param) => {
+  const menu = $("more-tabs");
+  if (menu) {
+    menu.classList.remove("open");
+    menu.classList.add("hidden");
+  }
+  $("tabs-inner")?.querySelector(".mobile-more-toggle")?.setAttribute("aria-expanded", "false");
+  navigate(name, param);
+};
+window.__damanToggleMoreTabs = (button) => {
+  const menu = $("more-tabs");
+  if (!menu) return;
+  menu.classList.remove("hidden");
+  const open = menu.classList.toggle("open");
+  if (!open) menu.classList.add("hidden");
+  button?.setAttribute("aria-expanded", String(open));
+};
 window.__damanRender = renderCurrentView;
 window.__damanUpdateBadges = updateTabBadges;
 

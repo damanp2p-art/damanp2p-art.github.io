@@ -23,6 +23,12 @@ window.setFilter = (view, key, val) => {
   state.pageState[view] = 1;
   window.__damanRender();
 };
+const filterTimers = new Map();
+window.__adminDebouncedFilter = (view, key, val) => {
+  clearTimeout(filterTimers.get(view));
+  const timer = setTimeout(() => window.setFilter(view, key, val), 280);
+  filterTimers.set(view, timer);
+};
 window.__damanClearSelection = () => clearSelection();
 window.__damanLoadMore = (view) => {
   state.pageState[view] = (state.pageState[view] || 1) + 1;
@@ -554,12 +560,50 @@ window.__adminBulkPosts = async (action) => {
 window.__adminBulkUsers = async (action) => {
   const ids = [...state.selected.user];
   if (!ids.length) return;
-  let reason = "";
-  if (action === "ban") reason = await askInput("سبب الحظر الجماعي", "السبب");
-  if (action === "ban" && !reason) return;
+  let banOptions = {};
+  if (action === "ban") {
+    if (!window.Swal) return;
+    const firstStep = await Swal.fire({
+      title: `حظر ${ids.length} مستخدم`,
+      html: `<div class="admin-confirm-form" dir="rtl">
+        <label>المدة</label>
+        <select id="bulk-ban-duration"><option value="1">يوم واحد</option><option value="7">7 أيام</option><option value="30">30 يوماً</option><option value="permanent">دائم</option></select>
+        <label>السبب (يظهر للمستخدمين)</label><textarea id="bulk-ban-reason" maxlength="300" placeholder="اكتب سبباً واضحاً"></textarea>
+        <div>
+          <label class="admin-confirm-check"><input id="bulk-ban-soft-lock" type="checkbox"> حظر الأجهزة (Soft Lock)</label>
+          <small class="admin-meta">تطبيق هذا الخيار يعتمد على دعم /admin-bulk في الخادم.</small>
+        </div>
+      </div>`,
+      showCancelButton: true, confirmButtonText: "متابعة", cancelButtonText: "إلغاء",
+      preConfirm: () => {
+        const reason = document.getElementById("bulk-ban-reason").value.trim();
+        if (!reason) { Swal.showValidationMessage("سبب الحظر مطلوب"); return false; }
+        return {
+          reason,
+          days: document.getElementById("bulk-ban-duration").value,
+          softLock: document.getElementById("bulk-ban-soft-lock").checked
+        };
+      }
+    });
+    if (!firstStep.isConfirmed) return;
+    const phrase = `حظر ${ids.length}`;
+    const secondStep = await Swal.fire({
+      icon: "warning", title: "تأكيد جماعي",
+      text: `أدخل العبارة التالية للمتابعة: ${phrase}`,
+      input: "text", showCancelButton: true, confirmButtonText: "تأكيد الحظر", cancelButtonText: "رجوع",
+      preConfirm: value => {
+        if (String(value || "").trim() !== phrase) {
+          Swal.showValidationMessage("العبارة غير مطابقة"); return false;
+        }
+        return true;
+      }
+    });
+    if (!secondStep.isConfirmed) return;
+    banOptions = firstStep.value;
+  }
   try {
     loading("جارٍ المعالجة...");
-    await api("/admin-bulk", { type: "users", ids, action, reason }, { idem: idemKey("blk_u") });
+    await api("/admin-bulk", { type: "users", ids, action, ...banOptions }, { idem: idemKey("blk_u") });
     loadingClose();
     clearSelection();
     toast("تم بنجاح");
@@ -580,17 +624,80 @@ window.__adminPostAction = async (postId, action) => {
 };
 
 /* User actions */
-window.__adminToggleBan = async (uid, ban) => {
+window.__adminToggleBan = async (uid, ban, initialAction = "temporary") => {
   if (ban) {
-    const days = await askInput("مدة الحظر بالأيام (أو permanent)", "1");
-    if (!days) return;
-    const reason = await askInput("سبب الحظر (يظهر للمستخدم)", "السبب");
-    if (!reason) return;
+    if (!window.Swal) return;
+    const canDelete = state.admin?.role === "owner";
+    const firstStep = await Swal.fire({
+      title: "تأكيد إجراء على الحساب",
+      html: `<div class="admin-confirm-form" dir="rtl">
+        <label>الإجراء</label>
+        <select id="restriction-action">
+          <option value="temporary" ${initialAction === "temporary" ? "selected" : ""}>حظر مؤقت</option>
+          <option value="permanent" ${initialAction === "permanent" ? "selected" : ""}>حظر دائم</option>
+          ${canDelete ? `<option value="delete" ${initialAction === "delete" ? "selected" : ""}>حذف الحساب</option>` : ""}
+        </select>
+        <div id="restriction-duration-wrap"><label>المدة بالأيام</label><input id="restriction-days" type="number" min="1" max="3650" value="1"></div>
+        <label>السبب (يظهر للمستخدم)</label><textarea id="restriction-reason" maxlength="300" placeholder="اكتب سبباً واضحاً"></textarea>
+        <div id="restriction-soft-lock-wrap">
+          <label class="admin-confirm-check"><input id="restriction-soft-lock" type="checkbox"> حظر الجهاز (Soft Lock)</label>
+          <small class="admin-meta">تطبيق هذا الخيار يعتمد على دعم /admin-toggle-ban في الخادم.</small>
+        </div>
+      </div>`,
+      showCancelButton: true, confirmButtonText: "متابعة", cancelButtonText: "إلغاء",
+      didOpen: () => {
+        const action = document.getElementById("restriction-action");
+        const duration = document.getElementById("restriction-duration-wrap");
+        const softLock = document.getElementById("restriction-soft-lock-wrap");
+        const syncOptions = () => {
+          duration.hidden = action.value !== "temporary";
+          softLock.hidden = action.value === "delete";
+        };
+        action?.addEventListener("change", syncOptions);
+        syncOptions();
+      },
+      preConfirm: () => {
+        const action = document.getElementById("restriction-action").value;
+        const reason = document.getElementById("restriction-reason").value.trim();
+        const days = document.getElementById("restriction-days").value;
+        if (!reason) { Swal.showValidationMessage("سبب الإجراء مطلوب"); return false; }
+        if (action === "temporary" && (!Number.isInteger(Number(days)) || Number(days) < 1 || Number(days) > 3650)) {
+          Swal.showValidationMessage("أدخل مدة من يوم إلى 3650 يوماً"); return false;
+        }
+        return { action, reason, days, softLock: document.getElementById("restriction-soft-lock").checked };
+      }
+    });
+    if (!firstStep.isConfirmed) return;
+    const confirmationText = uid.slice(-6);
+    const secondStep = await Swal.fire({
+      icon: "warning",
+      title: firstStep.value.action === "delete" ? "حذف نهائي" : "تأكيد الحظر",
+      text: `للتأكيد، أدخل آخر 6 أحرف من UID: ${confirmationText}`,
+      input: "text", inputAttributes: { autocapitalize: "off", autocomplete: "off" },
+      showCancelButton: true, confirmButtonText: "تأكيد الإجراء", cancelButtonText: "رجوع",
+      preConfirm: (value) => {
+        if (String(value || "").trim() !== confirmationText) {
+          Swal.showValidationMessage("رمز التأكيد غير مطابق"); return false;
+        }
+        return true;
+      }
+    });
+    if (!secondStep.isConfirmed) return;
     try {
-      loading("جارٍ الحظر...");
-      await api("/admin-toggle-ban", { targetUid: uid, ban: true, reason, days }, { idem: idemKey("ban") });
+      if (firstStep.value.action === "delete") {
+        if (!canDelete) return alertErr(new Error("حذف الحساب متاح للمالك فقط"));
+        loading("جارٍ الحذف...");
+        await api("/admin-delete-account", { targetUid: uid, reason: firstStep.value.reason }, { idem: idemKey("del_acc") });
+      } else {
+        loading("جارٍ الحظر...");
+        await api("/admin-toggle-ban", {
+          targetUid: uid, ban: true, reason: firstStep.value.reason,
+          days: firstStep.value.action === "permanent" ? "permanent" : firstStep.value.days,
+          softLock: firstStep.value.softLock
+        }, { idem: idemKey("ban") });
+      }
       loadingClose();
-      toast("تم الحظر");
+      toast(firstStep.value.action === "delete" ? "تم حذف الحساب" : "تم الحظر");
       window.__damanRender();
     } catch (e) { loadingClose(); alertErr(e); }
   } else {
@@ -662,14 +769,8 @@ window.__adminSetStrike = async (uid) => {
 };
 
 window.__adminDeleteAccount = async (uid) => {
-  if (!await ask("حذف الحساب وكل بياناته؟ لا يمكن التراجع!")) return;
-  try {
-    loading("جارٍ الحذف...");
-    await api("/admin-delete-account", { targetUid: uid }, { idem: idemKey("del_acc") });
-    loadingClose();
-    toast("تم الحذف");
-    window.__damanRender();
-  } catch (e) { loadingClose(); alertErr(e); }
+  if (state.admin?.role !== "owner") return alertErr(new Error("حذف الحساب متاح للمالك فقط"));
+  await window.__adminToggleBan(uid, true, "delete");
 };
 
 window.__adminSendNote = async (uid) => {
@@ -677,19 +778,38 @@ window.__adminSendNote = async (uid) => {
   const r = await Swal.fire({
     title: "إشعار للمستخدم",
     html: `<input id="n-t" class="swal2-input" placeholder="العنوان" maxlength="100">
-           <textarea id="n-b" class="swal2-textarea" placeholder="النص" maxlength="500"></textarea>`,
+           <textarea id="n-b" class="swal2-textarea" placeholder="النص" maxlength="500"></textarea>
+           <select id="n-mode" class="swal2-select"><option value="bell">جرس الإشعارات</option><option value="popup">نافذة منبثقة</option></select>
+           <select id="n-priority" class="swal2-select"><option value="normal">أولوية عادية</option><option value="high">أولوية عالية</option></select>
+           <label class="swal2-label">تاريخ الانتهاء</label><input id="n-expiry" class="swal2-input" type="datetime-local">
+           <label class="admin-confirm-check"><input id="n-once" type="checkbox" checked> عرض مرة واحدة لكل مستخدم</label>`,
     showCancelButton: true, confirmButtonText: "إرسال", cancelButtonText: "إلغاء",
     preConfirm: () => {
       const t = document.getElementById("n-t").value.trim();
       const b = document.getElementById("n-b").value.trim();
       if (!t || !b) { Swal.showValidationMessage("مطلوب"); return false; }
-      return { t, b };
+      const expiry = document.getElementById("n-expiry").value;
+      const expiresAt = expiry ? new Date(expiry).getTime() : null;
+      if (expiresAt && (!Number.isFinite(expiresAt) || expiresAt <= Date.now())) {
+        Swal.showValidationMessage("تاريخ الانتهاء يجب أن يكون في المستقبل"); return false;
+      }
+      return {
+        t, b,
+        mode: document.getElementById("n-mode").value,
+        priority: document.getElementById("n-priority").value,
+        expiresAt,
+        oncePerUser: document.getElementById("n-once").checked
+      };
     }
   });
   if (!r.isConfirmed) return;
   try {
     loading("جارٍ الإرسال...");
-    await api("/admin-notify", { targetUid: uid, title: r.value.t, body: r.value.b, popup: true });
+    await api("/admin-notify", {
+      targetUid: uid, title: r.value.t, body: r.value.b,
+      mode: r.value.mode, popup: r.value.mode === "popup",
+      priority: r.value.priority, expiresAt: r.value.expiresAt, oncePerUser: r.value.oncePerUser
+    });
     loadingClose();
     toast("تم الإرسال");
   } catch (e) { loadingClose(); alertErr(e); }

@@ -514,10 +514,9 @@ async function maybeShowPopupNotification(uid, notifications, userNotifications 
     ]
       .filter(([id, n]) => {
         const expiry = timestampMs(n?.expiresAt || n?.expires || n?.expiryAt);
+        const oncePerUser = n?.oncePerUser !== false;
         return (n?.mode === "popup" || n?.popup === true)
-          && !n?.read
-          && !n?.seen
-          && !seen[id]
+          && (!oncePerUser || (!n?.read && !n?.seen && !seen[id]))
           && (!expiry || expiry > Date.now());
       })
       .sort((a, b) => Number(b[1]?.at || b[1]?.createdAt || 0) - Number(a[1]?.at || a[1]?.createdAt || 0));
@@ -535,10 +534,12 @@ async function maybeShowPopupNotification(uid, notifications, userNotifications 
       allowOutsideClick: false,
       allowEscapeKey: false
     });
-    const readAt = Date.now();
-    await set(R(`user_notifications/${uid}/seen/${notifId}`), readAt);
-    if (source === "notifications") {
-      await update(R(`notifications/${uid}/${notifId}`), { read: true });
+    if (notif.oncePerUser !== false) {
+      const readAt = Date.now();
+      await set(R(`user_notifications/${uid}/seen/${notifId}`), readAt);
+      if (source === "notifications") {
+        await update(R(`notifications/${uid}/${notifId}`), { read: true });
+      }
     }
   } catch (err) {
     console.error("[DAMAN] popup notification failed:", err);

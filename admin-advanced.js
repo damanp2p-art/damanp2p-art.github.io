@@ -363,9 +363,12 @@ async function viewNotify() {
       <input id="n-title" maxlength="100" placeholder="عنوان قصير">
       <label style="font-size:11px;color:var(--text-3);font-weight:800;display:block;margin-bottom:4px">النص *</label>
       <textarea id="n-body" rows="4" maxlength="500" placeholder="نص الإشعار..."></textarea>
-      <label style="display:flex;align-items:center;gap:6px;font-size:12px;font-weight:700;margin:8px 0 12px">
-        <input type="checkbox" id="n-popup" style="width:auto;margin:0" checked> نافذة منبثقة
-      </label>
+      <div class="grid-2">
+        <div><label class="form-label" for="n-mode">نوع العرض</label><select id="n-mode"><option value="bell">جرس الإشعارات</option><option value="popup">نافذة منبثقة</option></select></div>
+        <div><label class="form-label" for="n-priority">الأولوية</label><select id="n-priority"><option value="normal">عادية</option><option value="high">عالية</option></select></div>
+        <div><label class="form-label" for="n-expiry">تاريخ الانتهاء (اختياري)</label><input id="n-expiry" type="datetime-local"></div>
+        <label class="admin-confirm-check"><input type="checkbox" id="n-once" checked> عرض مرة واحدة لكل مستخدم</label>
+      </div>
       <button class="btn btn-primary" style="width:100%" onclick="window.__adminSendBroadcast()">
         <i class="fa-solid fa-paper-plane"></i> إرسال
       </button>
@@ -600,12 +603,70 @@ async function viewLogs() {
           <option value="">كل المشرفين</option>
           ${uniqueAdmins.map(a => `<option value="${esc(a)}" ${adminFilter === a ? "selected" : ""}>${esc(fmtActor(a))}</option>`).join("")}
         </select>
-        <input placeholder="بحث..." value="${esc(f.q || "")}" onchange="window.setFilter('logs','q',this.value)" style="flex:2;margin:0;min-width:140px">
+        <input placeholder="بحث..." value="${esc(f.q || "")}" oninput="window.__adminDebouncedFilter('logs','q',this.value)" style="flex:2;margin:0;min-width:140px">
       </div>
     </div>
 
     ${items || emptyBox("لا توجد سجلات")}
     ${moreBtn("logs", filtered.length, limit)}`;
+}
+
+/* ═══ Support requests (read-only) ═══ */
+async function viewSupportRequests() {
+  if (!["owner", "super_admin"].includes(state.admin?.role)) throw new Error("لا تملك صلاحية عرض طلبات الدعم");
+  const all = await dbList("support_requests", 500);
+  const f = state.filters.support_requests || {};
+  const q = (f.q || "").toLowerCase();
+  const filtered = all.filter(item =>
+    !q || [item.uid, item.reason, item.message, item.status, item.email]
+      .some(value => String(value || "").toLowerCase().includes(q))
+  );
+  const { visible, limit } = paginate(filtered, "support_requests");
+  const items = visible.map(item => `
+    <article class="card support-request-card">
+      <div class="flex-between">
+        <b>${esc(item.status || "طلب دعم")}</b>
+        <span class="admin-meta">${item.createdAt || item.at ? fmtDate(item.createdAt || item.at) : "—"}</span>
+      </div>
+      <div class="support-request-identity"><span>UID</span><code dir="ltr">${esc(item.uid || "—")}</code></div>
+      ${item.reason ? `<p class="admin-meta">السبب: ${esc(item.reason)}</p>` : ""}
+      <p class="support-request-message">${esc(item.message || "لا توجد تفاصيل إضافية")}</p>
+      ${item.email ? `<p class="admin-meta" dir="ltr">${esc(item.email)}</p>` : ""}
+    </article>`).join("");
+  return `
+    <h1 class="admin-page-title">طلبات الدعم</h1>
+    <div class="card list-search-card"><i class="fa-solid fa-magnifying-glass"></i><input aria-label="بحث في طلبات الدعم" placeholder="بحث في UID أو السبب أو الرسالة..." value="${esc(f.q || "")}" oninput="window.__adminDebouncedFilter('support_requests','q',this.value)"></div>
+    ${items || emptyBox("لا توجد طلبات دعم")}
+    ${moreBtn("support_requests", filtered.length, limit)}`;
+}
+
+/* ═══ Emergency switch registry (read-only; mutations require a Worker route) ═══ */
+async function viewKillSwitches() {
+  if (!["owner", "super_admin"].includes(state.admin?.role)) throw new Error("لا تملك صلاحية عرض مفاتيح الطوارئ");
+  const all = await dbList("kill_switches", 500);
+  const f = state.filters.kill_switches || {};
+  const q = (f.q || "").toLowerCase();
+  const filtered = all.filter(item =>
+    !q || [item.id, item.name, item.description, item.reason, item.updatedBy]
+      .some(value => String(value || "").toLowerCase().includes(q))
+  );
+  const { visible, limit } = paginate(filtered, "kill_switches");
+  const items = visible.map(item => {
+    const enabled = item.enabled === true || item.active === true || item.value === true;
+    return `<article class="card kill-switch-card">
+      <div class="flex-between">
+        <b dir="ltr">${esc(item.name || item.id || "مفتاح")}</b>
+        <span class="badge ${enabled ? "badge-danger" : "badge-success"}">${enabled ? "مفعّل" : "غير مفعّل"}</span>
+      </div>
+      ${item.description || item.reason ? `<p>${esc(item.description || item.reason)}</p>` : ""}
+      <div class="admin-meta">آخر تحديث: ${item.updatedAt || item.at ? fmtDate(item.updatedAt || item.at) : "—"}${item.updatedBy ? ` · ${esc(item.updatedBy)}` : ""}</div>
+    </article>`;
+  }).join("");
+  return `
+    <h1 class="admin-page-title">مفاتيح الطوارئ</h1>
+    <div class="card emergency-readonly-note"><i class="fa-solid fa-shield-halved"></i><span>عرض فقط. لا يوجد مسار آمن لتعديل المفاتيح في إصدار الخادم الحالي.</span></div>
+    <div class="card list-search-card"><i class="fa-solid fa-magnifying-glass"></i><input aria-label="بحث في مفاتيح الطوارئ" placeholder="بحث..." value="${esc(f.q || "")}" oninput="window.__adminDebouncedFilter('kill_switches','q',this.value)"></div>
+    ${items || emptyBox("لا توجد مفاتيح طوارئ")}${moreBtn("kill_switches", filtered.length, limit)}`;
 }
 
 /* ═══ Register views ═══ */
@@ -618,7 +679,9 @@ Object.assign(window.__damanViewRegistry, {
   payment: viewPayment,
   promos: viewPromos,
   settings: viewSettings,
-  logs: viewLogs
+  logs: viewLogs,
+  support_requests: viewSupportRequests,
+  kill_switches: viewKillSwitches
 });
 
 /* ═══ Global action handlers ═══ */
@@ -752,15 +815,20 @@ window.__adminSendBroadcast = async () => {
   const targetUid = $("n-uid").value.trim();
   const title = $("n-title").value.trim();
   const body = $("n-body").value.trim();
-  const popup = $("n-popup").checked;
+  const mode = $("n-mode").value;
+  const priority = $("n-priority").value;
+  const expiry = $("n-expiry").value;
+  const expiresAt = expiry ? new Date(expiry).getTime() : null;
+  const oncePerUser = $("n-once").checked;
   if (!title) return alertErr(new Error("العنوان مطلوب"));
   if (!body) return alertErr(new Error("النص مطلوب"));
+  if (expiresAt && (!Number.isFinite(expiresAt) || expiresAt <= Date.now())) return alertErr(new Error("تاريخ الانتهاء يجب أن يكون في المستقبل"));
   if (!targetUid && !await ask("إرسال لجميع المستخدمين؟ هذا الإجراء لا يمكن التراجع عنه.")) return;
   try {
     loading("جارٍ الإرسال...");
     const res = await api("/admin-notify", {
       targetUid: targetUid || undefined,
-      title, body, popup
+      title, body, mode, popup: mode === "popup", priority, expiresAt, oncePerUser
     });
     loadingClose();
     toast(`تم الإرسال (${res.sent} مستلم)`);
