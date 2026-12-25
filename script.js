@@ -57,8 +57,12 @@ const state = {
   walletTab: "main",
   addImages: [],
   notifUnsub: null,
+  userNotifsUnsub: null,
   chatsUnsub: null,
   profileUnsub: null,
+  blockNotice: null,
+  popupShown: false,
+  popupCheckRunning: false,
   signingIn: false,
   renderSeq: 0,
   sellers: new Map(),
@@ -150,22 +154,39 @@ function bufFromB64(b64) {
 }
 
 /* ═══ 5) API client ═══ */
+const API_TIMEOUT_MS = 30000;
+
 async function api(path, body = {}, { idem = null, method = "POST" } = {}) {
   if (!state.user) throw new Error("يجب تسجيل الدخول أولاً");
   const token = await state.user.getIdToken();
   const headers = { "Content-Type": "application/json", "Authorization": "Bearer " + token };
   if (idem) headers["X-Idempotency-Key"] = idem;
 
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
   let res;
+  let data;
   try {
     res = await fetch(WORKER_URL + path, {
       method, headers,
-      body: method === "GET" ? undefined : JSON.stringify(body)
+      body: method === "GET" ? undefined : JSON.stringify(body),
+      signal: controller.signal
     });
-  } catch {
-    throw new Error("تعذر الاتصال بالخادم — تحقق من الإنترنت أو VPN");
+    data = await res.json().catch(cause => {
+      if (cause?.name === "AbortError") throw cause;
+      return {};
+    });
+  } catch (cause) {
+    const timedOut = cause?.name === "AbortError";
+    const err = new Error(timedOut
+      ? "انتهت مهلة الطلب بعد 30 ثانية — حاول مجدداً"
+      : "تعذر الاتصال بالخادم — تحقق من الإنترنت أو VPN");
+    err.code = timedOut ? "request_timeout" : "network_error";
+    err.cause = cause;
+    throw err;
+  } finally {
+    clearTimeout(timeoutId);
   }
-  const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const map = {
       insufficient_balance: "الرصيد غير كافٍ",
@@ -199,7 +220,16 @@ async function api(path, body = {}, { idem = null, method = "POST" } = {}) {
       upload_too_large: "الصورة كبيرة جداً",
       imgbb_error: "تعذر رفع الصورة إلى ImgBB"
     };
-    throw new Error(map[data.error] || "فشل الطلب (" + (data.error || res.status) + ")");
+    const statusMessages = {
+      403: "رفض الخادم الطلب (403) — تحقق من صلاحيات الحساب",
+      409: "تعارض في حالة الطلب (409) — حدّث الصفحة وحاول مجدداً",
+      429: "طلبات كثيرة (429) — انتظر قليلاً ثم حاول مجدداً"
+    };
+    const err = new Error(statusMessages[res.status] || map[data.error] || "فشل الطلب (" + (data.error || res.status) + ")");
+    err.code = data.error || `http_${res.status}`;
+    err.status = res.status;
+    err.requestId = data.requestId || "";
+    throw err;
   }
   return data;
 }
@@ -382,12 +412,227 @@ async function ensureUserRecord(user) {
   }
 }
 
+function timestampMs(value) {
+  if (typeof value === "string" && !/^\d+$/.test(value)) {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return n < 1e12 ? n * 1000 : n;
+}
+
+function accountBlockInfo(profile) {
+  if (!profile) return null;
+  const candidates = [
+    { type: "deleted", active: profile.deleted === true || profile.isDeleted === true || profile.status === "deleted", until: profile.deletedUntil || profile.deletedExpiresAt },
+    { type: "banned", active: profile.banned === true || profile.isBanned === true || profile.status === "banned", until: profile.banUntil || profile.bannedUntil || profile.banExpiresAt },
+    { type: "suspended", active: profile.suspended === true || profile.status === "suspended", until: profile.suspendedUntil || profile.suspensionExpiresAt || profile.suspendedExpiresAt || profile.banUntil || profile.bannedUntil || profile.banExpiresAt }
+  ];
+  const block = candidates.find(item => {
+    if (!item.active) return false;
+    const until = timestampMs(item.until || profile.restrictionUntil || profile.expiresAt);
+    return until === null || until > Date.now();
+  });
+  if (!block) return null;
+  const until = timestampMs(block.until || profile.restrictionUntil || profile.expiresAt);
+  return {
+    type: block.type,
+    reason: String(profile.banReason || profile.suspensionReason || profile.deletedReason || profile.reason || "").trim(),
+    until
+  };
+}
+
+function remainingBlockTime(until) {
+  if (!until) return "دون مدة محددة";
+  const ms = until - Date.now();
+  if (ms <= 0) return "انتهت المدة";
+  const days = Math.floor(ms / 86400000);
+  const hours = Math.floor((ms % 86400000) / 3600000);
+  const minutes = Math.max(1, Math.floor((ms % 3600000) / 60000));
+  if (days) return `${days} يوم و${hours} ساعة`;
+  if (hours) return `${hours} ساعة و${minutes} دقيقة`;
+  return `${minutes} دقيقة`;
+}
+
+function signOutBlockedUser(notice, user) {
+  if (!user) return;
+  notice.tokenPromise = user.getIdToken()
+    .then(token => {
+      notice.supportToken = token;
+      return token;
+    })
+    .catch(err => {
+      console.error("[DAMAN] blocked account support token unavailable:", err);
+      return null;
+    });
+  notice.tokenPromise.then(() =>
+    signOut(auth).catch(err => console.error("[DAMAN] blocked account sign-out failed:", err))
+  );
+}
+
+function enterAccountBlock(uid, block) {
+  if (state.blockNotice?.uid === uid) {
+    Object.assign(state.blockNotice, block);
+    if (state.user && !state.blockNotice.signingOut) {
+      const notice = state.blockNotice;
+      notice.signingOut = true;
+      signOutBlockedUser(notice, state.user);
+      if (window.Swal?.isVisible()) Swal.close();
+      render();
+    }
+    return;
+  }
+  const currentUser = state.user;
+  const notice = {
+    uid, ...block, supportToken: null, signingOut: true,
+    tokenPromise: Promise.resolve(null)
+  };
+  state.blockNotice = notice;
+  if (state.notifUnsub) { state.notifUnsub(); state.notifUnsub = null; }
+  if (state.chatsUnsub) { state.chatsUnsub(); state.chatsUnsub = null; }
+  if (state.userNotifsUnsub) { state.userNotifsUnsub(); state.userNotifsUnsub = null; }
+  if (state.profileUnsub) { state.profileUnsub(); state.profileUnsub = null; }
+  if (window.Swal?.isVisible()) Swal.close();
+  setActiveNav("");
+  render();
+  if (currentUser) signOutBlockedUser(notice, currentUser);
+}
+
+async function maybeShowPopupNotification(uid, notifications, userNotifications = {}) {
+  if (state.popupShown || state.popupCheckRunning || state.blockNotice || !state.user || state.user.uid !== uid || !window.Swal) return;
+  state.popupCheckRunning = true;
+  try {
+    const seenSnap = await get(R(`user_notifications/${uid}/seen`));
+    if (!state.user || state.user.uid !== uid || state.popupShown || state.blockNotice) return;
+    const seen = seenSnap.val() || {};
+    const candidates = [
+      ...Object.entries(notifications || {}).map(([id, item]) => [id, item, "notifications"]),
+      ...Object.entries(userNotifications?.notifications || userNotifications || {})
+        .filter(([id]) => id !== "seen")
+        .map(([id, item]) => [id, item, "user_notifications"])
+    ]
+      .filter(([id, n]) => {
+        const expiry = timestampMs(n?.expiresAt || n?.expires || n?.expiryAt);
+        return (n?.mode === "popup" || n?.popup === true)
+          && !n?.read
+          && !n?.seen
+          && !seen[id]
+          && (!expiry || expiry > Date.now());
+      })
+      .sort((a, b) => Number(b[1]?.at || b[1]?.createdAt || 0) - Number(a[1]?.at || a[1]?.createdAt || 0));
+    if (!candidates.length) return;
+
+    const [notifId, notif, source] = candidates[0];
+    state.popupShown = true;
+    await Swal.fire({
+      title: esc(notif.title || "إشعار"),
+      html: `<p style="text-align:right;direction:rtl;line-height:1.8">${esc(notif.body || "")}</p>`,
+      icon: "info",
+      showCloseButton: true,
+      showConfirmButton: true,
+      confirmButtonText: "إغلاق",
+      allowOutsideClick: false,
+      allowEscapeKey: false
+    });
+    const readAt = Date.now();
+    await set(R(`user_notifications/${uid}/seen/${notifId}`), readAt);
+    if (source === "notifications") {
+      await update(R(`notifications/${uid}/${notifId}`), { read: true });
+    }
+  } catch (err) {
+    console.error("[DAMAN] popup notification failed:", err);
+  } finally {
+    state.popupCheckRunning = false;
+  }
+}
+
+async function openBlockedSupport() {
+  const notice = state.blockNotice;
+  if (!notice || !window.Swal) return;
+  const result = await Swal.fire({
+    title: "مراسلة الدعم",
+    html: `<p style="text-align:right;direction:rtl;margin-bottom:10px">سيتم إرسال معرّف حسابك والسبب المعروض إلى فريق الدعم.</p>
+      <div style="text-align:right;direction:rtl;font-size:12px;color:var(--text-3);margin-bottom:10px">
+        <div>UID: <b dir="ltr">${esc(notice.uid)}</b></div>
+        <div>السبب: ${esc(notice.reason || "غير محدد")}</div>
+      </div>`,
+    input: "textarea",
+    inputLabel: "رسالتك للدعم",
+    inputPlaceholder: "اكتب تفاصيل إضافية (اختياري)",
+    inputAttributes: { maxlength: "1000", "aria-label": "رسالتك للدعم" },
+    showCancelButton: true,
+    confirmButtonText: "إرسال",
+    cancelButtonText: "إلغاء",
+    allowOutsideClick: () => !Swal.isLoading(),
+    preConfirm: async (message) => {
+      try {
+        const token = notice.supportToken || await notice.tokenPromise;
+        if (!token) throw new Error("تعذر تجهيز صلاحية الإرسال. اضغط «التحقق مجدداً» ثم حاول مرة أخرى.");
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 15000);
+        let response;
+        try {
+          response = await fetch(`${FIREBASE_CONFIG.databaseURL}/support_requests.json?auth=${encodeURIComponent(token)}`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              uid: notice.uid,
+              reason: notice.reason || "غير محدد",
+              message: String(message || "").trim().slice(0, 1000),
+              createdAt: Date.now(),
+              status: "open"
+            }),
+            signal: controller.signal
+          });
+        } catch (cause) {
+          throw new Error(cause?.name === "AbortError"
+            ? "انتهت مهلة الإرسال. تحقق من الاتصال وحاول مجدداً."
+            : "تعذر الاتصال بالدعم. تحقق من الإنترنت وحاول مجدداً.");
+        } finally {
+          clearTimeout(timeoutId);
+        }
+        if (!response.ok) {
+          if (response.status === 401) {
+            notice.supportToken = null;
+            throw new Error("انتهت صلاحية الإرسال. اضغط «التحقق مجدداً» ثم أعد المحاولة.");
+          }
+          if (response.status === 403) {
+            throw new Error("قواعد Firebase تمنع إنشاء طلب الدعم. يلزم السماح للمستخدم المسجل بإنشاء طلب يحتوي UID الخاص به في support_requests.");
+          }
+          throw new Error(`تعذر إرسال الطلب (HTTP ${response.status}). حاول مجدداً.`);
+        }
+        notice.supportToken = null;
+        return true;
+      } catch (err) {
+        Swal.showValidationMessage(err.message || "تعذر إرسال الطلب");
+        return false;
+      }
+    }
+  });
+  if (result.isConfirmed) {
+    await Swal.fire({ icon: "success", title: "وصلت رسالتك إلى الدعم", confirmButtonText: "حسناً" });
+  }
+}
+
 function subscribeProfile(uid) {
   if (state.profileUnsub) state.profileUnsub();
   state.profileUnsub = onValue(R("users/" + uid), (snap) => {
+    const hadProfile = state.profile !== null;
     state.profile = snap.val() || null;
     if (state.profile) state.sellers.set(uid, { data: state.profile, at: Date.now() });
     updateHeaderBalance();
+    const block = accountBlockInfo(state.profile) || (!snap.exists() && hadProfile
+      ? { type: "deleted", reason: "تم حذف الحساب.", until: null }
+      : null);
+    if (block) {
+      enterAccountBlock(uid, block);
+      return;
+    }
+    if (state.blockNotice?.uid === uid && !state.blockNotice.signingOut) {
+      state.blockNotice = null;
+      render();
+    }
     if (state.route.name === "me" || state.route.name === "wallet") render();
   });
 }
@@ -395,7 +640,8 @@ function subscribeProfile(uid) {
 function subscribeUserBadges(uid) {
   if (state.notifUnsub) state.notifUnsub();
   state.notifUnsub = onValue(query(R("notifications/" + uid), limitToLast(40)), (snap) => {
-    const list = Object.values(snap.val() || {});
+    const notifications = snap.val() || {};
+    const list = Object.values(notifications);
     const unread = list.filter((n) => !n.read).length;
     const badge = $("notif-badge");
     if (badge) {
@@ -404,6 +650,12 @@ function subscribeUserBadges(uid) {
         badge.classList.remove("hidden");
       } else badge.classList.add("hidden");
     }
+    maybeShowPopupNotification(uid, notifications);
+  });
+
+  if (state.userNotifsUnsub) state.userNotifsUnsub();
+  state.userNotifsUnsub = onValue(R(`user_notifications/${uid}`), snap => {
+    maybeShowPopupNotification(uid, {}, snap.val() || {});
   });
 
   if (state.chatsUnsub) state.chatsUnsub();
@@ -521,10 +773,32 @@ function renderTicker() {
 async function render() {
   clearLive();
   document.body.classList.toggle("chat-mode", state.route.name === "chat");
+  document.body.classList.toggle("account-blocked", !!state.blockNotice);
   state.renderSeq++;
   applyThemeIcon();
   const appEl = $("app");
   if (!appEl) return;
+
+  if (state.blockNotice) {
+    setActiveNav("");
+    const b = state.blockNotice;
+    appEl.innerHTML = `
+      <section class="account-block-screen" role="alert">
+        <div class="account-block-icon"><i class="fa-solid fa-user-lock" aria-hidden="true"></i></div>
+        <span class="account-block-kicker">حالة الحساب</span>
+        <h1>تم إيقاف الوصول إلى حسابك</h1>
+        <p class="account-block-reason">${esc(b.reason || "تم تقييد هذا الحساب. راسل الدعم لمعرفة التفاصيل.")}</p>
+        <div class="account-block-meta">
+          <div><span>معرّف الحساب</span><b dir="ltr">${esc(b.uid)}</b></div>
+          <div><span>المدة المتبقية</span><b>${esc(remainingBlockTime(b.until))}</b></div>
+        </div>
+        <div class="account-block-actions">
+          <button type="button" class="btn btn-primary" data-action="blocked-support"><i class="fa-solid fa-headset"></i> مراسلة الدعم</button>
+          <button type="button" class="btn btn-ghost" data-action="blocked-login"><i class="fa-solid fa-arrow-rotate-right"></i> التحقق مجدداً</button>
+        </div>
+      </section>`;
+    return;
+  }
 
   if (!state.user) {
     if (["feed", "post"].includes(state.route.name)) {
@@ -532,18 +806,6 @@ async function render() {
       return renderFeed(appEl, true);
     }
     return renderAuth(appEl);
-  }
-
-  if (state.profile && state.profile.suspended) {
-    setActiveNav("");
-    appEl.innerHTML = `
-      <div class="empty-state">
-        <i class="fa-solid fa-ban"></i>
-        <h3>حسابك موقوف</h3>
-        <p>${esc(state.profile.banReason || "تواصل مع الإدارة.")}</p>
-        <button class="btn btn-ghost mt-2" data-action="signout">تسجيل الخروج</button>
-      </div>`;
-    return;
   }
 
   switch (state.route.name) {
@@ -2073,6 +2335,13 @@ document.addEventListener("click", async (e) => {
   if (!t) return;
   const action = t.dataset.action;
 
+  if (action === "blocked-support") { await openBlockedSupport(); return; }
+  if (action === "blocked-login") {
+    if (state.blockNotice) state.blockNotice.signingOut = false;
+    await signInWithGoogle();
+    return;
+  }
+
   if (action === "google-signin") { await signInWithGoogle(); return; }
 
   if (action === "signout") {
@@ -2174,9 +2443,15 @@ function boot() {
   onAuthStateChanged(auth, async (user) => {
     if (state.profileUnsub) { state.profileUnsub(); state.profileUnsub = null; }
     if (state.notifUnsub) { state.notifUnsub(); state.notifUnsub = null; }
+    if (state.userNotifsUnsub) { state.userNotifsUnsub(); state.userNotifsUnsub = null; }
     if (state.chatsUnsub) { state.chatsUnsub(); state.chatsUnsub = null; }
 
     state.user = user || null;
+    if (user && state.blockNotice?.uid === user.uid) {
+      state.blockNotice.signingOut = false;
+    } else if (user && state.blockNotice?.uid !== user.uid) {
+      state.blockNotice = null;
+    }
     state.profile = null;
     state.sellers.clear();
     state.myLikes = new Set();

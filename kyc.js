@@ -25,13 +25,40 @@ let verification = null;
 
 async function api(path, body = {}) {
   const token = await currentUser.getIdToken();
-  const r = await fetch(WORKER_URL + path, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "Authorization": "Bearer " + token },
-    body: JSON.stringify(body)
-  });
-  const d = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(d.error || ("فشل الطلب: " + r.status));
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 30000);
+  let r, d;
+  try {
+    r = await fetch(WORKER_URL + path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + token },
+      body: JSON.stringify(body),
+      signal: controller.signal
+    });
+    d = await r.json().catch(cause => {
+      if (cause?.name === "AbortError") throw cause;
+      return {};
+    });
+  } catch (cause) {
+    const timeout = cause?.name === "AbortError";
+    const err = new Error(timeout ? "انتهت مهلة الطلب بعد 30 ثانية." : "تعذر الاتصال بالخادم. تحقق من الإنترنت أو VPN.");
+    err.code = timeout ? "request_timeout" : "network_error";
+    throw err;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+  if (!r.ok) {
+    const messages = {
+      403: "رفض الخادم الطلب (403) — تحقق من صلاحيات الحساب.",
+      409: "تعارض في حالة الطلب (409) — حدّث الصفحة وحاول مجدداً.",
+      429: "طلبات كثيرة (429) — انتظر قليلاً ثم حاول مجدداً."
+    };
+    const err = new Error(messages[r.status] || d.error || ("فشل الطلب: " + r.status));
+    err.code = d.error || `http_${r.status}`;
+    err.status = r.status;
+    err.requestId = d.requestId || "";
+    throw err;
+  }
   return d;
 }
 
