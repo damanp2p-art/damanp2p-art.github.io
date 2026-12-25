@@ -7,11 +7,58 @@
 <meta name="robots" content="noindex,nofollow">
 <meta name="theme-color" content="#0a0a0a">
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" crossorigin="anonymous" referrerpolicy="no-referrer">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/sweetalert2@11.10.5/dist/sweetalert2.min.css">
-<script>try{var t=localStorage.getItem('daman-admin-theme');if(t!=='light')document.documentElement.classList.add('dark')}catch(e){document.documentElement.classList.add('dark')}</script>
+<script>try{var t=localStorage.getItem('daman-admin-theme');if(t==='dark'||(!t&&matchMedia('(prefers-color-scheme: dark)').matches))document.documentElement.classList.add('dark')}catch(e){}</script>
 <link rel="stylesheet" href="admin-style.css">
+<style>
+  /* تثبيت شريط التبويبات في الأعلى أسفل الهيدر مباشرة على الجوال وسطح المكتب */
+  #tabs {
+    position: sticky;
+    top: var(--header-h, 60px);
+    bottom: auto !important;
+    z-index: 45;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    overflow-x: auto;
+    white-space: nowrap;
+  }
+  .tabs-inner {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 12px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .tabs-inner::-webkit-scrollbar { display: none; }
+
+  /* إخفاء شريط التحديد الجماعي افتراضياً عندما لا يوجد تحديد */
+  #bulk-bar,
+  .bulk-bar {
+    display: none;
+  }
+  #bulk-bar.is-visible,
+  #bulk-bar.active,
+  .bulk-bar.is-visible,
+  .bulk-bar.active {
+    display: flex;
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+    z-index: 60;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 14px;
+    border-radius: 14px;
+    background: var(--surface-2);
+    border: 1px solid var(--border-2);
+    box-shadow: var(--shadow-lg);
+  }
+</style>
 </head>
 <body>
 
@@ -39,7 +86,7 @@
   </div>
 </header>
 
-<nav id="tabs"><div class="tabs-inner" id="tabs-inner"></div></nav>
+<nav id="tabs" aria-label="تبويبات لوحة التحكم"><div class="tabs-inner" id="tabs-inner"></div></nav>
 
 <main id="app">
   <div id="auth-screen" class="auth-screen">
@@ -54,7 +101,7 @@
     </div>
   </div>
   <div id="panel-root" class="hidden"></div>
-  <div id="bulk-bar" class="bulk-bar">
+  <div id="bulk-bar" class="bulk-bar" data-count="0" hidden>
     <span class="bulk-count" id="bulk-count">0 محدد</span>
     <div class="bulk-actions" id="bulk-actions"></div>
   </div>
@@ -71,6 +118,35 @@
 </div>
 
 <div id="toast" class="toast"></div>
+
+<script>
+  (function () {
+    var bar = document.getElementById('bulk-bar');
+    var countEl = document.getElementById('bulk-count');
+    if (!bar || !countEl) return;
+
+    function syncBulkBar() {
+      var text = (countEl.textContent || '').trim();
+      var match = text.match(/\d+/);
+      var count = match ? parseInt(match[0], 10) : 0;
+      bar.dataset.count = String(count);
+      if (count > 0) {
+        bar.hidden = false;
+        bar.classList.add('is-visible');
+      } else {
+        bar.hidden = true;
+        bar.classList.remove('is-visible');
+      }
+    }
+
+    syncBulkBar();
+    new MutationObserver(syncBulkBar).observe(countEl, {
+      childList: true,
+      characterData: true,
+      subtree: true
+    });
+  })();
+</script>
 
 <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11.10.5/dist/sweetalert2.all.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
