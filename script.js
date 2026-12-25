@@ -1,4 +1,4 @@
-/* DAMAN P2P • v1.6.5 • Frontend core (violet UI, gold VIP)
+/* DAMAN P2P • v1.6.6 • Frontend core (violet UI, gold VIP)
    CSP-safe: no inline handlers, all user text escaped.
    E2EE: buyer ECDH P-256 key in IndexedDB; seller encrypts with AES-256-GCM.
    Sign-in: popup first (reliable on mobile), redirect fallback.
@@ -25,7 +25,7 @@ const FIREBASE_CONFIG = {
 
 const WORKER_URL = "https://daman-api.damanp2p.workers.dev";
 
-const VERSION = "1.6.5";
+const VERSION = "1.6.6";
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const IMG_RE = /^https:\/\/[a-z0-9-]+\.ibb\.co\/[A-Za-z0-9_\-/.]+$/i;
 const ALLOWED_GAMES_FALLBACK = ["PUBG", "Free Fire", "Call of Duty", "Roblox", "Fortnite"];
@@ -60,6 +60,8 @@ const state = {
   userNotifsUnsub: null,
   chatsUnsub: null,
   profileUnsub: null,
+  seenNotifIds: new Set(),
+  notifPrimed: false,
   blockNotice: null,
   popupShown: false,
   popupCheckRunning: false,
@@ -105,13 +107,186 @@ function fmtDate(t) {
   } catch { return "—"; }
 }
 
-function toast(title, icon = "success") {
-  if (window.Swal) {
-    Swal.fire({
-      toast: true, position: "top-end", icon,
-      title: esc(title), showConfirmButton: false, timer: 2200, timerProgressBar: true
+function ensureToastStack() {
+  let stack = $("daman-toast-stack");
+  if (!stack) {
+    stack = document.createElement("div");
+    stack.id = "daman-toast-stack";
+    stack.setAttribute("aria-live", "polite");
+    document.body.appendChild(stack);
+  }
+  return stack;
+}
+
+function showPushBanner(title, body = "", { type = "info", actionLabel = "", onAction = null, duration = 5200 } = {}) {
+  const stack = ensureToastStack();
+  const el = document.createElement("div");
+  el.className = `daman-toast is-${type}`;
+
+  const bodyWrap = document.createElement("div");
+  bodyWrap.className = "daman-toast-body";
+  const tEl = document.createElement("div");
+  tEl.className = "daman-toast-title";
+  tEl.textContent = String(title || "إشعار");
+  bodyWrap.appendChild(tEl);
+
+  if (body) {
+    const mEl = document.createElement("div");
+    mEl.className = "daman-toast-msg";
+    mEl.textContent = String(body);
+    bodyWrap.appendChild(mEl);
+  }
+  el.appendChild(bodyWrap);
+
+  const actions = document.createElement("div");
+  actions.className = "daman-toast-actions";
+
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    el.remove();
+  };
+
+  if (actionLabel && typeof onAction === "function") {
+    const actBtn = document.createElement("button");
+    actBtn.type = "button";
+    actBtn.className = "daman-toast-btn";
+    actBtn.textContent = actionLabel;
+    actBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      close();
+      onAction();
+    });
+    actions.appendChild(actBtn);
+  }
+
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "daman-toast-btn";
+  closeBtn.setAttribute("aria-label", "إغلاق");
+  closeBtn.textContent = "×";
+  closeBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    close();
+  });
+  actions.appendChild(closeBtn);
+  el.appendChild(actions);
+
+  if (typeof onAction === "function") {
+    el.style.cursor = "pointer";
+    el.addEventListener("click", () => {
+      close();
+      onAction();
     });
   }
+
+  stack.appendChild(el);
+  while (stack.children.length > 3) stack.firstElementChild.remove();
+  if (duration > 0) setTimeout(close, duration);
+}
+
+function toast(title, icon = "success") {
+  const typeMap = { success: "success", warning: "warn", error: "error", info: "info" };
+  showPushBanner(title, "", { type: typeMap[icon] || "info", duration: 2400 });
+}
+
+/* ═══ عارض الصور المنفرد مع الزوم ═══ */
+const lightboxState = { images: [], index: 0, zoom: 1, dragX: 0, dragY: 0, dragging: false, startX: 0, startY: 0 };
+
+function ensureLightbox() {
+  let lb = $("daman-lightbox");
+  if (lb) return lb;
+  lb = document.createElement("div");
+  lb.id = "daman-lightbox";
+  lb.innerHTML = `
+    <div class="daman-lb-top">
+      <button type="button" class="daman-lb-btn" id="lb-close"><i class="fa-solid fa-xmark"></i> إغلاق</button>
+      <span class="daman-lb-counter" id="lb-counter">1 / 1</span>
+      <div class="daman-lb-zoom-group">
+        <button type="button" class="daman-lb-btn" id="lb-zoom-out" aria-label="تصغير">-</button>
+        <button type="button" class="daman-lb-btn" id="lb-zoom-reset">100%</button>
+        <button type="button" class="daman-lb-btn" id="lb-zoom-in" aria-label="تكبير">+</button>
+      </div>
+    </div>
+    <div class="daman-lb-stage" id="lb-stage">
+      <img id="lb-img" alt="معاينة الصورة">
+    </div>
+    <div class="daman-lb-bottom">
+      <button type="button" class="daman-lb-btn" id="lb-prev"><i class="fa-solid fa-chevron-right"></i> السابق</button>
+      <button type="button" class="daman-lb-btn" id="lb-next">التالي <i class="fa-solid fa-chevron-left"></i></button>
+    </div>`;
+  document.body.appendChild(lb);
+
+  const applyTransform = () => {
+    const img = $("lb-img");
+    const resetBtn = $("lb-zoom-reset");
+    if (img) img.style.transform = `translate(${lightboxState.dragX}px, ${lightboxState.dragY}px) scale(${lightboxState.zoom})`;
+    if (resetBtn) resetBtn.textContent = `${Math.round(lightboxState.zoom * 100)}%`;
+  };
+
+  const renderSlide = () => {
+    const imgs = lightboxState.images;
+    if (!imgs.length) return;
+    lightboxState.index = (lightboxState.index + imgs.length) % imgs.length;
+    lightboxState.zoom = 1;
+    lightboxState.dragX = 0;
+    lightboxState.dragY = 0;
+    const img = $("lb-img");
+    const counter = $("lb-counter");
+    if (img) img.src = imgs[lightboxState.index];
+    if (counter) counter.textContent = `${lightboxState.index + 1} / ${imgs.length}`;
+    applyTransform();
+  };
+
+  const close = () => lb.classList.remove("is-open");
+  $("lb-close").addEventListener("click", close);
+  $("lb-prev").addEventListener("click", () => { lightboxState.index -= 1; renderSlide(); });
+  $("lb-next").addEventListener("click", () => { lightboxState.index += 1; renderSlide(); });
+  $("lb-zoom-in").addEventListener("click", () => { lightboxState.zoom = Math.min(4, +(lightboxState.zoom + 0.5).toFixed(2)); applyTransform(); });
+  $("lb-zoom-out").addEventListener("click", () => {
+    lightboxState.zoom = Math.max(1, +(lightboxState.zoom - 0.5).toFixed(2));
+    if (lightboxState.zoom === 1) { lightboxState.dragX = 0; lightboxState.dragY = 0; }
+    applyTransform();
+  });
+  $("lb-zoom-reset").addEventListener("click", () => { lightboxState.zoom = 1; lightboxState.dragX = 0; lightboxState.dragY = 0; applyTransform(); });
+
+  const stage = $("lb-stage");
+  stage.addEventListener("pointerdown", (e) => {
+    if (e.target.id !== "lb-img" || lightboxState.zoom <= 1) return;
+    lightboxState.dragging = true;
+    lightboxState.startX = e.clientX - lightboxState.dragX;
+    lightboxState.startY = e.clientY - lightboxState.dragY;
+    stage.setPointerCapture(e.pointerId);
+  });
+  stage.addEventListener("pointermove", (e) => {
+    if (!lightboxState.dragging) return;
+    lightboxState.dragX = e.clientX - lightboxState.startX;
+    lightboxState.dragY = e.clientY - lightboxState.startY;
+    applyTransform();
+  });
+  stage.addEventListener("pointerup", () => { lightboxState.dragging = false; });
+  stage.addEventListener("click", (e) => { if (e.target === stage) close(); });
+
+  document.addEventListener("keydown", (e) => {
+    if (!lb.classList.contains("is-open")) return;
+    if (e.key === "Escape") close();
+    if (e.key === "ArrowLeft") { lightboxState.index += 1; renderSlide(); }
+    if (e.key === "ArrowRight") { lightboxState.index -= 1; renderSlide(); }
+  });
+
+  lb._renderSlide = renderSlide;
+  return lb;
+}
+
+function openLightbox(images, startIndex = 0) {
+  const clean = (Array.isArray(images) ? images : [images]).map(safeImg).filter(Boolean);
+  if (!clean.length) return;
+  const lb = ensureLightbox();
+  lightboxState.images = clean;
+  lightboxState.index = Math.max(0, Math.min(clean.length - 1, Number(startIndex) || 0));
+  lb._renderSlide();
+  lb.classList.add("is-open");
 }
 
 function alertErr(msg) {
@@ -639,11 +814,14 @@ function subscribeProfile(uid) {
 }
 
 function subscribeUserBadges(uid) {
+  state.seenNotifIds = new Set();
+  state.notifPrimed = false;
+
   if (state.notifUnsub) state.notifUnsub();
   state.notifUnsub = onValue(query(R("notifications/" + uid), limitToLast(40)), (snap) => {
     const notifications = snap.val() || {};
-    const list = Object.values(notifications);
-    const unread = list.filter((n) => !n.read).length;
+    const entries = Object.entries(notifications);
+    const unread = entries.filter(([, n]) => !n.read).length;
     const badge = $("notif-badge");
     if (badge) {
       if (unread > 0) {
@@ -651,6 +829,25 @@ function subscribeUserBadges(uid) {
         badge.classList.remove("hidden");
       } else badge.classList.add("hidden");
     }
+
+    const newItems = entries
+      .filter(([id, n]) => !n.read && !state.seenNotifIds.has(id))
+      .sort((a, b) => Number(a[1]?.at || 0) - Number(b[1]?.at || 0));
+
+    if (state.notifPrimed && newItems.length && !state.blockNotice) {
+      const [latestId, latest] = newItems[newItems.length - 1];
+      const nType = latest.type === "error" ? "error" : latest.type === "warn" ? "warn" : latest.type === "success" ? "success" : "info";
+      showPushBanner(latest.title || "إشعار جديد", latest.body || "", {
+        type: nType,
+        actionLabel: "عرض",
+        onAction: () => showNotificationsSheet(),
+        duration: 6000
+      });
+      void latestId;
+    }
+    entries.forEach(([id]) => state.seenNotifIds.add(id));
+    state.notifPrimed = true;
+
     maybeShowPopupNotification(uid, notifications);
   });
 
@@ -906,6 +1103,12 @@ const VIP_PERKS = [
   ["fa-crown", "شارة VIP ذهبية بجانب اسمك"],
   ["fa-gem", "إطار ذهبي لصورتك وإعلاناتك وملفك"]
 ];
+
+function kycStatusPill(status) {
+  if (status === "approved") return `<span class="kyc-status-pill verified"><i class="fa-solid fa-circle-check"></i> موثق</span>`;
+  if (status === "pending") return `<span class="kyc-status-pill pending"><i class="fa-solid fa-clock"></i> قيد المراجعة</span>`;
+  return `<span class="kyc-status-pill unverified"><i class="fa-solid fa-shield"></i> غير موثق</span>`;
+}
 
 async function loadMyLikes() {
   if (!state.user) { state.myLikes = new Set(); return; }
@@ -1243,7 +1446,11 @@ async function renderPostDetail(root, postId) {
             </span>
           </span>
         </button>
-        ${isOwner ? `<div class="safety-note" style="background:var(--info-bg);border-color:var(--info-bd);color:var(--info-tx)"><i class="fa-solid fa-circle-info"></i><div>هذا إعلانك. الحالة: ${esc(post.status || "")}</div></div>` : `
+        ${isOwner ? `<div class="safety-note" style="background:var(--info-bg);border-color:var(--info-bd);color:var(--info-tx)"><i class="fa-solid fa-circle-info"></i><div>هذا إعلانك. الحالة: ${esc(post.status || "")}</div></div>
+        <div class="seller-quick-actions">
+          <button type="button" class="btn btn-ghost" data-action="seller-edit-post" data-post-id="${esc(postId)}"><i class="fa-solid fa-pen"></i> تعديل الإعلان</button>
+          <button type="button" class="btn btn-danger" data-action="seller-delete-post" data-post-id="${esc(postId)}"><i class="fa-solid fa-trash"></i> حذف الإعلان</button>
+        </div>` : `
         <div class="action-bar">
           <button type="button" class="btn btn-ghost" data-action="chat-post" data-post-id="${esc(postId)}"><i class="fa-solid fa-comment"></i> دردشة</button>
           <button type="button" class="btn btn-ghost" data-action="toggle-fav" data-post-id="${esc(postId)}"><i class="fa-${isFav ? "solid" : "regular"} fa-bookmark"></i> ${isFav ? "محفوظ" : "حفظ"}</button>
@@ -1254,9 +1461,7 @@ async function renderPostDetail(root, postId) {
       ${!isOwner && post.status === "active" ? `<div class="post-detail-spacer"></div>
       <button type="button" class="fixed-buy-btn" data-action="buy-post" data-post-id="${esc(postId)}"><i class="fa-solid fa-shield-halved"></i> شراء الآن (${fmtSDG(post.price)})</button>` : ""}`;
 
-    $("preview-all")?.addEventListener("click", () => {
-      if (window.Swal) Swal.fire({ html: `<div class="preview-list">${photos.map((u) => `<img src="${esc(u)}" alt="">`).join("")}</div>`, showConfirmButton: false, showCloseButton: true, width: "96%" });
-    });
+    $("preview-all")?.addEventListener("click", () => openLightbox(photos, state.galleryIndex));
     root.querySelector("[data-like]")?.addEventListener("click", () => toggleLike(postId));
     if (state.user && !isOwner && post.status === "active") api("/track-view", { postId }).catch(() => {});
 
@@ -1271,8 +1476,7 @@ async function renderPostDetail(root, postId) {
       });
     });
     $("gallery-img")?.addEventListener("click", () => {
-      if (!photos.length) return;
-      if (window.Swal) Swal.fire({ imageUrl: photos[state.galleryIndex], showConfirmButton: false, showCloseButton: true, background: "#0a0a0a" });
+      if (photos.length) openLightbox(photos, state.galleryIndex);
     });
     root.querySelector("[data-seller-id]")?.addEventListener("click", () => {
       if (!state.user) return toast("سجّل الدخول أولاً", "info");
@@ -1507,6 +1711,7 @@ async function renderChat(root, chatId) {
             <div class="chat-name">${esc(otherName)} ${isProUser(otherUser) ? VIP_BADGE : ""}</div>
             <div class="chat-sub" id="chat-deal-sub">محادثة</div>
           </div>
+          ${chat.postId && isBuyer && !chat.dealId ? `<button type="button" class="chat-deal-cta" data-action="buy-post" data-post-id="${esc(chat.postId)}"><i class="fa-solid fa-shield-halved"></i> فتح الصفقة</button>` : ""}
         </div>
         <div class="deal-bar hidden" id="deal-bar"></div>
         <div class="chat-messages" id="chat-messages"></div>
@@ -1624,9 +1829,7 @@ async function renderChat(root, chatId) {
         btn.addEventListener("click", () => decryptAndShow(btn.dataset.msgId));
       });
       box.querySelectorAll('[data-action="zoom-img"]').forEach((img) => {
-        img.addEventListener("click", () => {
-          if (window.Swal) Swal.fire({ imageUrl: img.dataset.url, showConfirmButton: false, showCloseButton: true, background: "#0a0a0a" });
-        });
+        img.addEventListener("click", () => openLightbox([img.dataset.url], 0));
       });
       box.querySelectorAll('[data-action="accept-offer"]').forEach((btn) => {
         btn.addEventListener("click", async () => {
@@ -2136,7 +2339,7 @@ async function renderProfile(root, uid) {
         <button type="button" class="menu-item" id="me-edit"><span class="menu-icon"><i class="fa-solid fa-user-pen"></i></span><span>تعديل الملف</span></button>
         <button type="button" class="menu-item" id="me-notifs"><span class="menu-icon"><i class="fa-solid fa-bell"></i></span><span>الإشعارات</span></button>
         <button type="button" class="menu-item" id="me-favs"><span class="menu-icon"><i class="fa-solid fa-bookmark"></i></span><span>المفضلة (الإعلانات المحفوظة)</span></button>
-        <a class="menu-item" href="kyc.html"><span class="menu-icon"><i class="fa-solid fa-headset"></i></span><span>الدعم الفني والتوثيق — ${u.kycStatus === "approved" ? "موثق" : u.kycStatus === "pending" ? "قيد المراجعة" : "غير موثق"}</span></a>
+        <a class="menu-item" href="kyc.html"><span class="menu-icon"><i class="fa-solid fa-headset"></i></span><span>الدعم الفني والتوثيق</span>${kycStatusPill(u.kycStatus)}</a>
         <button type="button" class="menu-item danger" data-action="signout"><span class="menu-icon"><i class="fa-solid fa-right-from-bracket"></i></span><span>تسجيل الخروج</span></button>
       </div>` : ""}
       <h2 class="profile-section-title"><i class="fa-solid fa-store"></i> ${own ? "طلباتي وإعلاناتي" : "إعلانات البائع"} <span class="count">(${posts.length})</span></h2>
@@ -2348,6 +2551,53 @@ document.addEventListener("click", async (e) => {
   if (action === "signout") {
     if (!await confirmBox("تسجيل الخروج؟")) return;
     try { await signOut(auth); } catch {}
+    return;
+  }
+
+  if (action === "seller-edit-post") {
+    const postId = t.dataset.postId;
+    if (!state.user || !window.Swal) return;
+    const snap = await get(R("posts/" + postId));
+    const post = snap.val();
+    if (!post || post.sellerId !== state.user.uid) return alertErr("لا يمكنك تعديل هذا الإعلان");
+    const r = await Swal.fire({
+      title: "تعديل الإعلان",
+      html: `<div style="text-align:right;direction:rtl">
+        <label>السعر (ج)</label>
+        <input id="ed-price" type="number" class="swal2-input" value="${esc(post.price || "")}" min="100">
+        <label>السيرفر</label>
+        <input id="ed-server" class="swal2-input" value="${esc(post.server || "")}" maxlength="40">
+        <label>الوصف</label>
+        <textarea id="ed-desc" class="swal2-textarea" maxlength="2000">${esc(post.desc || "")}</textarea>
+      </div>`,
+      showCancelButton: true, confirmButtonText: "حفظ التعديلات", cancelButtonText: "إلغاء",
+      preConfirm: () => {
+        const price = parseInt(document.getElementById("ed-price").value, 10);
+        const server = document.getElementById("ed-server").value.trim();
+        const desc = document.getElementById("ed-desc").value.trim();
+        if (!Number.isInteger(price) || price < 100) { Swal.showValidationMessage("أدخل سعراً صحيحاً"); return false; }
+        if (desc.length < 10) { Swal.showValidationMessage("الوصف قصير جداً"); return false; }
+        return { price, server: server.slice(0, 40), desc: desc.slice(0, 2000) };
+      }
+    });
+    if (!r.isConfirmed || !r.value) return;
+    try {
+      await update(R("posts/" + postId), { ...r.value, updatedAt: Date.now() });
+      toast("تم تحديث الإعلان");
+      render();
+    } catch (err) { alertErr(err.message); }
+    return;
+  }
+
+  if (action === "seller-delete-post") {
+    const postId = t.dataset.postId;
+    if (!state.user) return;
+    if (!await confirmBox("حذف الإعلان نهائياً؟", "لن يظهر في السوق بعد الحذف.")) return;
+    try {
+      await remove(R("posts/" + postId));
+      toast("تم حذف الإعلان");
+      navigate("me");
+    } catch (err) { alertErr(err.message); }
     return;
   }
 
