@@ -2758,10 +2758,10 @@ document.addEventListener("click", async (e) => {
     });
     if (!r.isConfirmed || !r.value) return;
     try {
-      await update(R("posts/" + postId), { ...r.value, updatedAt: Date.now() });
+      await api("/post-edit", { postId, ...r.value });
       toast("تم تحديث الإعلان");
       render();
-    } catch (err) { alertErr(err.message); }
+    } catch (err) { alertErr(err.message || "تعذر تعديل الإعلان"); }
     return;
   }
 
@@ -2770,10 +2770,10 @@ document.addEventListener("click", async (e) => {
     if (!state.user) return;
     if (!await confirmBox("حذف الإعلان نهائياً؟", "لن يظهر في السوق بعد الحذف.")) return;
     try {
-      await remove(R("posts/" + postId));
+      await api("/post-delete", { postId });
       toast("تم حذف الإعلان");
       navigate("me");
-    } catch (err) { alertErr(err.message); }
+    } catch (err) { alertErr(err.message || "تعذر حذف الإعلان"); }
     return;
   }
 
