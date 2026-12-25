@@ -13,6 +13,10 @@ import {
   onValue, query, limitToLast
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 
+function idemKey(prefix = "adv") {
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
 function emptyBox(msg = "لا توجد بيانات") {
   return `<div class="empty-state"><i class="fa-regular fa-folder-open"></i><p>${esc(msg)}</p></div>`;
 }
@@ -185,7 +189,6 @@ async function viewChats() {
   });
   filtered = filtered.filter(c => matchQuery(c, ["buyerName", "sellerName", "lastMessage"]));
 
-  // v1.6.4: preload names in parallel (chats don't store buyerName/sellerName)
   const slice = filtered.slice(0, 60);
   const uids = [...new Set(slice.flatMap(c => [c.buyerId, c.sellerId]).filter(Boolean))];
   const nameMap = {};
@@ -542,7 +545,6 @@ async function viewLogs() {
   const q = (f.q || "").toLowerCase();
 
   const uniqueAdmins = [...new Set(all.map(l => l.actor).filter(Boolean))];
-  // v1.6.4: preload names for admin UIDs
   const adminNameMap = {};
   const adminUids = uniqueAdmins.filter(a => a && a !== "cron" && a !== "worker" && !a.includes("@"));
   await Promise.all(adminUids.slice(0, 50).map(async uid => {
@@ -704,7 +706,7 @@ window.__adminSaveSettings = async () => {
   if (!await ask("حفظ الإعدادات؟")) return;
   try {
     loading("جارٍ الحفظ...");
-    await api("/settings", payload);
+    await api("/settings", payload, { idem: idemKey("set") });
     loadingClose();
     toast("تم الحفظ");
     window.__damanRender();
@@ -781,7 +783,7 @@ window.__adminChatClose = async (chatId) => {
   if (!await ask("إغلاق هذه الدردشة؟")) return;
   try {
     loading();
-    await api("/admin-close-chat", { chatId, reopen: false });
+    await api("/admin-close-chat", { chatId, reopen: false }, { idem: idemKey("c_close") });
     loadingClose();
     toast("تم الإغلاق");
     window.__damanRender();
@@ -792,7 +794,7 @@ window.__adminChatReopen = async (chatId) => {
   if (!await ask("إعادة فتح الدردشة؟")) return;
   try {
     loading();
-    await api("/admin-close-chat", { chatId, reopen: true });
+    await api("/admin-close-chat", { chatId, reopen: true }, { idem: idemKey("c_open") });
     loadingClose();
     toast("تمت إعادة الفتح");
     window.__damanRender();
@@ -803,7 +805,7 @@ window.__adminChatDelete = async (chatId) => {
   if (!await ask("حذف الدردشة نهائياً؟ لا يمكن التراجع!")) return;
   try {
     loading();
-    await api("/admin-delete-chat", { chatId });
+    await api("/admin-delete-chat", { chatId }, { idem: idemKey("c_del") });
     loadingClose();
     toast("تم الحذف");
     window.__damanNavigate("chats");
@@ -829,7 +831,7 @@ window.__adminSendBroadcast = async () => {
     const res = await api("/admin-notify", {
       targetUid: targetUid || undefined,
       title, body, mode, popup: mode === "popup", priority, expiresAt, oncePerUser
-    });
+    }, { idem: idemKey("bcast") });
     loadingClose();
     toast(`تم الإرسال (${res.sent} مستلم)`);
     $("n-uid").value = ""; $("n-title").value = ""; $("n-body").value = "";
@@ -845,7 +847,7 @@ window.__adminSavePayment = async (id) => {
   if (!accountNumber) return alertErr(new Error("رقم الحساب مطلوب"));
   try {
     loading();
-    await api("/payment-methods", { id, accountName, accountNumber, enabled });
+    await api("/payment-methods", { id, accountName, accountNumber, enabled }, { idem: idemKey("pm") });
     loadingClose();
     toast("تم الحفظ");
     window.__damanRender();
@@ -876,7 +878,7 @@ window.__adminCreatePromo = async () => {
   if (!r.isConfirmed) return;
   try {
     loading("جارٍ الإنشاء...");
-    const res = await api("/admin-credit-promo", r.value);
+    const res = await api("/admin-credit-promo", r.value, { idem: idemKey("promo") });
     loadingClose();
     toast("تم إنشاء الكوبون");
     Swal.fire({ icon: "success", title: "الكود", html: `<b style="font-size:22px;letter-spacing:2px" dir="ltr">${esc(res.code)}</b><br><span style="font-size:12px;color:var(--text-3)">القيمة: ${fmtSDG(r.value.amount)}</span>`, showConfirmButton: true, confirmButtonText: "نسخ", showCancelButton: true, cancelButtonText: "إغلاق" })
