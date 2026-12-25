@@ -807,11 +807,12 @@ window.__adminSendNote = async (uid) => {
   if (!r.isConfirmed) return;
   try {
     loading("جارٍ الإرسال...");
+    const idem = idemKey("note");
     await api("/admin-notify", {
       targetUid: uid, title: r.value.t, body: r.value.b,
       mode: r.value.mode, popup: r.value.mode === "popup",
       priority: r.value.priority, expiresAt: r.value.expiresAt, oncePerUser: r.value.oncePerUser
-    });
+    }, { idem });
     loadingClose();
     toast("تم الإرسال");
   } catch (e) { loadingClose(); alertErr(e); }
