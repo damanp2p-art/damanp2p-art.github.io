@@ -1080,7 +1080,7 @@ function setupHeaderEvents() {
     btn.addEventListener("click", () => {
       const tab = btn.dataset.tab;
       if (!state.user && tab !== "feed") {
-        toast("سجّل الدخول أولاً", "info"); return;
+        return promptSignup();
       }
       navigate(tab);
     });
@@ -1293,7 +1293,7 @@ async function loadMyLikes() {
 }
 
 async function toggleLike(postId) {
-  if (!state.user) { toast("سجّل الدخول أولاً", "info"); return; }
+  if (!state.user) return promptSignup();
   try {
     const res = await api("/like", { postId });
     if (res.liked) state.myLikes.add(postId); else state.myLikes.delete(postId);
@@ -1360,7 +1360,7 @@ function postCardHtml(p, showStatus = false) {
 
 function bindCards(box) {
   box.querySelectorAll("[data-post-id].post-card").forEach((el) => {
-    const open = () => navigate("post", el.dataset.postId);
+    const open = () => state.user ? navigate("post", el.dataset.postId) : promptSignup();
     el.addEventListener("click", (e) => {
       const like = e.target.closest("[data-like]");
       if (like) return toggleLike(like.dataset.like);
@@ -1665,8 +1665,43 @@ async function renderPostDetail(root, postId) {
 }
 
 /* ═══ 15) Add Post ═══ */
+/* ═══ Guest / verification gates ═══ */
+function updateAuthHeader() {
+  const guest = !state.user;
+  $("btn-signup")?.classList.toggle("hidden", !guest);
+  $("btn-notifications")?.classList.toggle("hidden", guest);
+  $("btn-support")?.classList.toggle("hidden", guest);
+}
+
+function promptSignup() {
+  if (!window.Swal) return toast("أنشئ حساباً أولاً", "info");
+  Swal.fire({
+    title: "أنشئ حساباً أولاً",
+    text: "يمكنك تصفح الإعلانات كزائر. للشراء والمراسلة والنشر تحتاج إلى حساب.",
+    showCancelButton: true, confirmButtonText: "إنشاء حساب", cancelButtonText: "متابعة التصفح",
+    preConfirm: () => { signInWithGoogle(); }
+  });
+}
+
+/* Returns true only if the account is verified; otherwise draws the notice in place of the form */
+async function ensureCanPublish(root) {
+  const seq = state.renderSeq;
+  const u = (await get(R("users/" + state.user.uid))).val() || {};
+  if (seq !== state.renderSeq) return false;
+  if (u.verified === true) return true;
+  const pending = u.kycStatus === "pending";
+  root.innerHTML = `
+    <div class="card" style="text-align:center">
+      <h2 class="card-title" style="justify-content:center"><i class="fa-solid ${pending ? "fa-clock" : "fa-shield-halved"}"></i> ${pending ? "طلب التوثيق قيد المراجعة" : "وثّق حسابك لنشر إعلان"}</h2>
+      <p style="margin:12px 0;line-height:1.8">${pending ? "ستتمكن من نشر الإعلانات بعد قبول طلبك." : "النشر متاح للحسابات الموثقة فقط. الشراء والإيداع والسحب وبقية الخدمات تعمل كالمعتاد."}</p>
+      <a class="btn btn-primary btn-block btn-lg" href="kyc.html"><i class="fa-solid fa-circle-check"></i> ${pending ? "متابعة حالة التوثيق" : "توثيق الحساب"}</a>
+    </div>`;
+  return false;
+}
+
 async function renderAddPost(root) {
   setActiveNav("add");
+  if (!await ensureCanPublish(root)) return;
   await loadSettings();
   const games = Array.isArray(state.settings.games) && state.settings.games.length ? state.settings.games : ALLOWED_GAMES_FALLBACK;
   const servers = Array.isArray(state.settings.servers) ? state.settings.servers : [];
@@ -1717,6 +1752,8 @@ async function renderAddPost(root) {
     if (!Number.isInteger(price) || price < 100) return alertErr("أدخل سعراً صحيحاً (100 فأكثر)");
     if (desc.length < 10) return alertErr("الوصف قصير جداً");
     if (desc.length > 2000) return alertErr("الوصف طويل جداً");
+
+    if (!await ensureCanPublish(root)) return;
 
     const btn = $("add-submit");
     btn.disabled = true;
@@ -2214,691 +2251,4 @@ async function renderChat(root, chatId) {
           </div>`,
         showCancelButton: true, confirmButtonText: "فتح النزاع", cancelButtonText: "إلغاء",
         preConfirm: async () => {
-          const reason = document.getElementById("dp-reason").value.trim();
-          const files = Array.from(document.getElementById("dp-files").files || []).slice(0, 4);
-          if (reason.length < 5) { Swal.showValidationMessage("السبب قصير جداً"); return false; }
-          try {
-            Swal.showLoading();
-            const evidence = [];
-            for (const f of files) evidence.push(await compressAndUpload(f, 1000, 0.8));
-            await api("/dispute", { chatId, reason, evidence });
-            return true;
-          } catch (e) { Swal.showValidationMessage(e.message || "فشل فتح النزاع"); return false; }
-        }
-      }).then((r) => { if (r.isConfirmed) toast("تم فتح النزاع"); });
-    }
-
-    function openRateModal() {
-      if (!window.Swal) return;
-      Swal.fire({
-        title: "تقييم الطرف الآخر",
-        input: "select",
-        inputOptions: { "5": "⭐⭐⭐⭐⭐ ممتاز", "4": "⭐⭐⭐⭐ جيد جداً", "3": "⭐⭐⭐ جيد", "2": "⭐⭐ ضعيف", "1": "⭐ سيء" },
-        inputPlaceholder: "اختر التقييم",
-        showCancelButton: true, confirmButtonText: "إرسال", cancelButtonText: "إلغاء"
-      }).then(async (r) => {
-        if (!r.isConfirmed || !r.value) return;
-        try { await api("/rate", { chatId, rating: Number(r.value) }); toast("شكراً لتقييمك"); }
-        catch (e) { alertErr(e.message); }
-      });
-    }
-
-    $("chat-send")?.addEventListener("click", async () => {
-      const inp = $("chat-input");
-      const txt = inp?.value.trim();
-      if (!txt) return;
-      if (txt.startsWith("DMNKEY1:") || txt.startsWith("DMNENC1:") || txt.startsWith("DMNOFFER1:")) {
-        return alertErr("لا يمكن إرسال بادئات محجوزة");
-      }
-      inp.value = "";
-      try { await sendChatMessage(txt, "text"); }
-      catch (e) { alertErr(e.message); }
-    });
-    $("chat-input")?.addEventListener("keydown", (e) => { if (e.key === "Enter") $("chat-send")?.click(); });
-    $("chat-img-btn")?.addEventListener("click", () => $("chat-file")?.click());
-    $("chat-file")?.addEventListener("change", async (e) => {
-      const f = e.target.files?.[0];
-      e.target.value = "";
-      if (!f) return;
-      try {
-        if (window.Swal) Swal.fire({ title: "جارٍ رفع الصورة...", didOpen: () => Swal.showLoading(), showConfirmButton: false });
-        const url = await compressAndUpload(f);
-        await sendChatMessage(url, "image");
-        if (window.Swal) Swal.close();
-      } catch (err) { if (window.Swal) Swal.close(); alertErr(err.message); }
-    });
-
-  } catch (e) {
-    root.innerHTML = `<div class="empty-state"><i class="fa-solid fa-triangle-exclamation"></i><h3>تعذر فتح المحادثة</h3><p>${esc(e.message)}</p></div>`;
-  }
-}
-
-function dealStatusLabel(s) {
-  return ({ held: "محجوز — بانتظار النقل", delivered: "تم النقل — بانتظار التأكيد", completed: "مكتمل", disputed: "نزاع قيد المراجعة", refunded: "مسترد للمشتري", cancelled: "ملغي" }[s] || s || "—");
-}
-
-function formatCountdown(ms) {
-  if (ms <= 0) return "0";
-  const totalSec = Math.floor(ms / 1000);
-  const h = Math.floor(totalSec / 3600);
-  const m = Math.floor((totalSec % 3600) / 60);
-  const s = totalSec % 60;
-  if (h > 0) return `${h}س ${String(m).padStart(2, "0")}د`;
-  return `${m}د ${String(s).padStart(2, "0")}ث`;
-}
-
-/* ═══ 18) Wallet ═══ */
-async function renderWallet(root) {
-  if (!state.user) return navigate("feed");
-  setActiveNav("wallet");
-  await loadSettings();
-  if (state.walletTab === "deposit") return renderDepositForm(root);
-  if (state.walletTab === "withdraw") return renderWithdrawForm(root);
-
-  const bal = Number(state.profile?.balance || 0);
-  root.innerHTML = `
-    <div class="wallet-hero">
-      <div class="wallet-label">الرصيد المتاح</div>
-      <div class="wallet-balance">${bal} <span class="wallet-currency">ج</span></div>
-      <div class="wallet-actions">
-        <button type="button" class="btn" id="w-open-dep"><i class="fa-solid fa-plus"></i> إيداع</button>
-        <button type="button" class="btn" id="w-open-wd"><i class="fa-solid fa-arrow-up-from-bracket"></i> سحب</button>
-        <button type="button" class="btn" id="w-open-promo"><i class="fa-solid fa-ticket"></i> كود</button>
-      </div>
-    </div>
-    <div class="card"><h3 class="card-title"><i class="fa-solid fa-clock-rotate-left"></i> سجل المعاملات</h3><div class="tx-list" id="tx-list"><div class="spinner"></div></div></div>`;
-
-  $("w-open-dep")?.addEventListener("click", () => { state.walletTab = "deposit"; render(); });
-  $("w-open-wd")?.addEventListener("click", () => {
-    if (state.settings.requireKycForWithdraw && state.profile?.kycStatus !== "approved") {
-      if (window.Swal) {
-        Swal.fire({ icon: "warning", title: "التوثيق مطلوب", text: "يجب توثيق الحساب قبل السحب.", showCancelButton: true, confirmButtonText: "فتح صفحة التوثيق", cancelButtonText: "لاحقاً" })
-          .then((r) => { if (r.isConfirmed) location.href = "kyc.html"; });
-      }
-      return;
-    }
-    state.walletTab = "withdraw"; render();
-  });
-  $("w-open-promo")?.addEventListener("click", async () => {
-    if (!window.Swal) return;
-    const r = await Swal.fire({ title: "استبدال كود ترويجي", input: "text", inputPlaceholder: "DMN-XXXXXX", showCancelButton: true, confirmButtonText: "استبدال", cancelButtonText: "إلغاء" });
-    if (!r.isConfirmed || !r.value) return;
-    try {
-      if (window.Swal) Swal.fire({ title: "جارٍ التحقق...", didOpen: () => Swal.showLoading(), showConfirmButton: false });
-      const res = await api("/promo-redeem", { code: r.value.trim().toUpperCase() });
-      if (window.Swal) Swal.close();
-      toast("تمت إضافة " + fmtSDG(res.amount));
-      render();
-    } catch (e) { if (window.Swal) Swal.close(); alertErr(e.message); }
-  });
-
-  const unsub = onValue(query(R("ledger/" + state.user.uid), limitToLast(60)), (snap) => {
-    const list = Object.values(snap.val() || {}).sort((a, b) => (b.at || 0) - (a.at || 0));
-    const el = $("tx-list");
-    if (!el) return;
-    if (!list.length) { el.innerHTML = `<div class="empty-state"><i class="fa-regular fa-receipt"></i><p>لا توجد معاملات بعد.</p></div>`; return; }
-    el.innerHTML = list.map((tx) => {
-      const amt = Number(tx.amount || 0);
-      const positive = amt >= 0;
-      const labels = {
-        purchase_hold: "حجز لشراء إعلان", deal_completed: "أرباح صفقة", deal_auto_complete: "تحويل تلقائي لصفقة",
-        deposit_approved: "إيداع معتمد", withdraw_hold: "طلب سحب", withdraw_refund: "إرجاع سحب",
-        pro_purchase: "اشتراك VIP", promo_redeem: "كود ترويجي", dispute_refund: "استرداد نزاع",
-        dispute_settle_seller: "تسوية نزاع للبائع", dispute_split_buyer: "تسوية نزاع (جزء للمشتري)", dispute_split_seller: "تسوية نزاع (جزء للبائع)"
-      };
-      return `<div class="tx-row">
-          <div class="tx-icon ${positive ? "in" : "out"}"><i class="fa-solid ${positive ? "fa-arrow-down" : "fa-arrow-up"}"></i></div>
-          <div class="tx-info"><div class="tx-label">${esc(labels[tx.type] || tx.type || "معاملة")}</div><div class="tx-date">${fmtDate(tx.at)}</div></div>
-          <div class="tx-amount ${positive ? "in" : "out"}">${positive ? "+" : ""}${amt} ج</div>
-        </div>`;
-    }).join("");
-  });
-  state.unsubs.push(unsub);
-}
-
-async function renderDepositForm(root) {
-  root.innerHTML = `<div class="card"><h2 class="card-title"><i class="fa-solid fa-plus"></i> إيداع</h2><div class="spinner"></div></div>`;
-  try {
-    const methods = (await get(R("payment_methods"))).val() || {};
-    const enabled = Object.entries(methods).filter(([, m]) => m && m.enabled);
-    root.innerHTML = `
-      <div class="card">
-        <div class="flex-between mb-1"><h2 class="card-title" style="margin:0"><i class="fa-solid fa-plus"></i> إيداع</h2><button type="button" class="btn btn-ghost btn-sm" id="dep-back"><i class="fa-solid fa-arrow-right"></i> رجوع</button></div>
-        ${!enabled.length ? `<div class="empty-state"><i class="fa-solid fa-circle-info"></i><p>لا توجد طرق دفع مفعّلة حالياً.</p></div>` : `
-        <label>اختر طريقة الدفع</label>
-        <div class="method-grid" id="dep-methods">${enabled.map(([id, m]) => `<button type="button" class="method-card" data-method-id="${esc(id)}">${window.payLogo ? payLogo(id, 32) : ""}<span class="method-name">${esc(m.name || id)}</span></button>`).join("")}</div>
-        <div id="dep-details" class="hidden"></div>
-        <div id="dep-form" class="hidden">
-          <div class="field"><label for="dep-amount">المبلغ (ج) *</label><input id="dep-amount" type="number" inputmode="numeric" min="100" step="1" placeholder="مثال: 10000"></div>
-          <div class="field"><label>صورة الإيصال *</label><input type="file" id="dep-receipt" accept="image/jpeg,image/png,image/webp"></div>
-          <button type="button" class="btn btn-primary btn-block btn-lg" id="dep-submit"><i class="fa-solid fa-paper-plane"></i> إرسال طلب الإيداع</button>
-        </div>`}
-      </div>`;
-
-    $("dep-back")?.addEventListener("click", () => { state.walletTab = "main"; render(); });
-    let selectedMethod = null;
-    root.querySelectorAll("[data-method-id]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        root.querySelectorAll(".method-card").forEach((c) => c.classList.toggle("active", c === btn));
-        selectedMethod = { id: btn.dataset.methodId, ...methods[btn.dataset.methodId] };
-        const details = $("dep-details");
-        details.classList.remove("hidden");
-        details.innerHTML = `<div class="safety-note" style="background:var(--info-bg);border-color:var(--info-bd);color:var(--info-tx)">
-            <i class="fa-solid fa-building-columns"></i>
-            <div>حوّل المبلغ إلى:<br><b>${esc(selectedMethod.accountName || "")}</b><br><span dir="ltr">${esc(selectedMethod.accountNumber || "")}</span><button type="button" class="btn btn-ghost btn-sm mt-1" id="dep-copy-acc">نسخ رقم الحساب</button></div>
-          </div>`;
-        $("dep-copy-acc")?.addEventListener("click", () => copyText(selectedMethod.accountNumber || ""));
-        $("dep-form").classList.remove("hidden");
-      });
-    });
-
-    $("dep-submit")?.addEventListener("click", async () => {
-      if (!selectedMethod) return alertErr("اختر طريقة الدفع أولاً");
-      const amount = parseInt($("dep-amount").value, 10);
-      const file = $("dep-receipt").files?.[0];
-      if (!Number.isInteger(amount) || amount < 100) return alertErr("أدخل مبلغاً صحيحاً");
-      if (!file) return alertErr("ارفع صورة الإيصال");
-      try {
-        if (window.Swal) Swal.fire({ title: "جارٍ رفع الإيصال...", didOpen: () => Swal.showLoading(), showConfirmButton: false });
-        const receiptUrl = await compressAndUpload(file);
-        await api("/deposit-request", { methodId: selectedMethod.id, accountNumber: selectedMethod.accountNumber || "", amount, receiptUrl });
-        if (window.Swal) Swal.close();
-        toast("تم إرسال طلب الإيداع للمراجعة");
-        state.walletTab = "main";
-        render();
-      } catch (e) { if (window.Swal) Swal.close(); alertErr(e.message); }
-    });
-  } catch (e) { root.innerHTML = `<div class="empty-state"><p>${esc(e.message)}</p></div>`; }
-}
-
-async function renderWithdrawForm(root) {
-  root.innerHTML = `
-    <div class="card">
-      <div class="flex-between mb-1"><h2 class="card-title" style="margin:0"><i class="fa-solid fa-arrow-up-from-bracket"></i> سحب</h2><button type="button" class="btn btn-ghost btn-sm" id="wd-back"><i class="fa-solid fa-arrow-right"></i> رجوع</button></div>
-      <div class="field"><label for="wd-method">طريقة الاستلام *</label><select id="wd-method"><option value="bankak">بنكك</option><option value="fawry">فوري</option><option value="mycashi">ماي كاشي</option></select></div>
-      <div class="field"><label for="wd-account">رقم الحساب / المحفظة *</label><input id="wd-account" dir="ltr" maxlength="40" placeholder="مثال: 099xxxxxxx"></div>
-      <div class="field"><label for="wd-name">اسم صاحب الحساب *</label><input id="wd-name" maxlength="60" placeholder="الاسم الكامل"></div>
-      <div class="field"><label for="wd-amount">المبلغ (ج) *</label><input id="wd-amount" type="number" inputmode="numeric" min="100" step="1" placeholder="مثال: 5000"></div>
-      <button type="button" class="btn btn-primary btn-block btn-lg" id="wd-submit"><i class="fa-solid fa-paper-plane"></i> إرسال طلب السحب</button>
-    </div>`;
-  $("wd-back")?.addEventListener("click", () => { state.walletTab = "main"; render(); });
-  $("wd-submit")?.addEventListener("click", async () => {
-    const method = $("wd-method").value, account = $("wd-account").value.trim(), accountName = $("wd-name").value.trim(), amount = parseInt($("wd-amount").value, 10);
-    if (!account || account.length < 3) return alertErr("أدخل رقم الحساب");
-    if (!accountName || accountName.length < 2) return alertErr("أدخل اسم صاحب الحساب");
-    if (!Number.isInteger(amount) || amount < 100) return alertErr("أدخل مبلغاً صحيحاً");
-    if (!await confirmBox("تأكيد طلب السحب؟", fmtSDG(amount) + " — " + accountName)) return;
-    try {
-      if (window.Swal) Swal.fire({ title: "جارٍ الإرسال...", didOpen: () => Swal.showLoading(), showConfirmButton: false });
-      await api("/withdraw", { method, account, accountName, amount });
-      if (window.Swal) Swal.close();
-      toast("تم إرسال طلب السحب");
-      state.walletTab = "main";
-      render();
-    } catch (e) { if (window.Swal) Swal.close(); alertErr(e.message); }
-  });
-}
-
-/* ═══ 19) Profile ═══ */
-function renderMe(root) {
-  if (!state.user) return navigate("feed");
-  setActiveNav("me");
-  return renderProfile(root, state.user.uid);
-}
-
-async function renderProfile(root, uid) {
-  if (!isId(uid)) return navigate("feed");
-  const seq = state.renderSeq;
-  const own = uid === state.user.uid;
-  if (!root.querySelector(".profile-hero")) root.innerHTML = `<div class="spinner"></div>`;
-  try {
-    const [u, follow, snap] = await Promise.all([
-      own ? Promise.resolve(state.profile || {}) : getSeller(uid),
-      api("/followers-count", { uid }).catch(() => null),
-      get(query(R("posts"), limitToLast(150))),
-      loadMyLikes(),
-      loadSettings()
-    ]);
-    if (seq !== state.renderSeq) return;
-    if (!own && !u.name) {
-      root.innerHTML = `<div class="empty-state"><i class="fa-regular fa-user"></i><h3>المستخدم غير موجود</h3></div>`;
-      return;
-    }
-    if (!own) state.sellers.set(uid, { data: u, at: Date.now() });
-    else state.sellers.set(uid, { data: state.profile || {}, at: Date.now() });
-
-    const posts = Object.entries(snap.val() || {})
-      .map(([id, p]) => ({ id, ...p }))
-      .filter((p) => p.sellerId === uid && (own || p.status === "active"))
-      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-    const pro = isProUser(u);
-    const followers = follow ? follow.count : Number(u.followers || 0);
-    let following = !!follow?.following;
-
-    const verified = !!u.verified;
-    const stat = (label, value, cls = "") => `<div class="profile-stat ${cls}"><div class="profile-stat-label">${label}</div><div class="profile-stat-value">${value}</div></div>`;
-    const ratingText = u.ratingCount ? "⭐ " + Number(u.ratingAvg).toFixed(1) : "جديد";
-
-    root.innerHTML = `
-      ${own ? "" : `<button type="button" class="post-detail-back" id="pf-back"><i class="fa-solid fa-arrow-right"></i> العودة للسوق</button>`}
-      <div class="profile-hero ${pro ? "vip" : ""}">
-        <div class="profile-cover"></div>
-        <div class="profile-avatar-wrap">
-          <div class="profile-avatar-lg ${pro ? "vip-frame" : ""}">${avatarHtml(u, u.name)}</div>
-          ${verified ? `<span class="profile-verified-badge"><i class="fa-solid fa-check"></i></span>` : ""}
-        </div>
-        <div class="profile-name-row">
-          <span class="profile-name">${esc(u.name || "مستخدم")}</span>
-          ${pro ? VIP_BADGE : ""}
-          ${verified ? `<i class="fa-solid fa-circle-check profile-check-icon"></i>` : ""}
-          ${pro ? `<i class="fa-solid fa-star profile-star-icon"></i>` : ""}
-        </div>
-        ${own && state.user.email ? `<div><span class="profile-email">${esc(state.user.email)}</span></div>` : ""}
-        ${own && verified ? `<div><span class="badge badge-success profile-pill"><i class="fa-solid fa-circle-check"></i> حساب موثق</span></div>` : ""}
-        ${u.createdAt ? `<div class="profile-joined"><i class="fa-regular fa-calendar"></i> عضو منذ ${new Date(u.createdAt).toLocaleDateString("ar-EG")}</div>` : ""}
-        <div class="profile-stats ${own ? "four" : ""}">
-          ${own ? stat("الرصيد", Number(u.balance || 0), "money") : ""}
-          ${stat("الصفقات", Number(u.completedDeals || 0))}
-          ${stat("التقييم", ratingText)}
-          <div class="profile-stat"><div class="profile-stat-label">المتابعون</div><div class="profile-stat-value" id="pf-followers">${followers}</div></div>
-        </div>
-        <div class="profile-actions" ${own ? 'style="grid-template-columns:1fr"' : ""}>
-          ${own ? "" : `<button type="button" class="profile-follow-btn" id="pf-follow"></button>`}
-          <button type="button" class="profile-trust-btn" id="pf-trust"><i class="fa-solid fa-shield-halved"></i> ${trustScore(u)}% ثقة</button>
-        </div>
-        ${u.bio ? `<div class="profile-bio">${esc(u.bio)}</div>` : ""}
-      </div>
-      ${own ? `
-      ${pro ? `<div class="vip-status"><i class="fa-solid fa-crown"></i> عضوية VIP فعّالة حتى ${new Date(u.proUntil).toLocaleDateString("ar-EG")}</div>`
-            : `<button type="button" class="btn btn-gold btn-block btn-lg mb-1" id="me-upgrade"><i class="fa-solid fa-crown"></i> ترقية الحساب إلى VIP - ${fmtSDG(state.settings.proPrice || 5000)}</button>`}
-      <div class="menu-list mb-2">
-        <button type="button" class="menu-item" id="me-edit"><span class="menu-icon"><i class="fa-solid fa-user-pen"></i></span><span>تعديل الملف</span></button>
-        <button type="button" class="menu-item" id="me-notifs"><span class="menu-icon"><i class="fa-solid fa-bell"></i></span><span>الإشعارات</span></button>
-        <button type="button" class="menu-item" id="me-favs"><span class="menu-icon"><i class="fa-solid fa-bookmark"></i></span><span>المفضلة (الإعلانات المحفوظة)</span></button>
-        <a class="menu-item" href="kyc.html"><span class="menu-icon"><i class="fa-solid fa-headset"></i></span><span>الدعم الفني والتوثيق</span>${kycStatusPill(u.kycStatus)}</a>
-        <button type="button" class="menu-item danger" data-action="signout"><span class="menu-icon"><i class="fa-solid fa-right-from-bracket"></i></span><span>تسجيل الخروج</span></button>
-      </div>` : ""}
-      <h2 class="profile-section-title"><i class="fa-solid fa-store"></i> ${own ? "طلباتي وإعلاناتي" : "إعلانات البائع"} <span class="count">(${posts.length})</span></h2>
-      <div class="feed-grid" id="pf-posts">${posts.length ? posts.map((p) => postCardHtml(p, own)).join("") : `<div class="empty-state"><i class="fa-regular fa-folder-open"></i><p>لا توجد إعلانات.</p></div>`}</div>`;
-
-    $("pf-back")?.addEventListener("click", () => navigate("feed"));
-    bindCards($("pf-posts"));
-    $("pf-trust")?.addEventListener("click", () => {
-      if (window.Swal) Swal.fire({ title: "نسبة الثقة", text: "تُحسب من التوثيق وعدد الصفقات المكتملة والتقييمات والتحذيرات.", confirmButtonText: "حسناً" });
-    });
-
-    const btn = $("pf-follow");
-    if (btn) {
-      const paint = () => {
-        btn.classList.toggle("following", following);
-        btn.innerHTML = following ? `<i class="fa-solid fa-check"></i> تتابعه` : `<i class="fa-solid fa-plus"></i> متابعة`;
-      };
-      paint();
-      btn.addEventListener("click", async () => {
-        btn.disabled = true;
-        try {
-          const res = await api("/follow", { targetUid: uid, action: following ? "unfollow" : "follow" });
-          following = res.following;
-          $("pf-followers").textContent = res.followersCount;
-          paint();
-        } catch (e) { alertErr(e.message); }
-        btn.disabled = false;
-      });
-    }
-
-    $("me-edit")?.addEventListener("click", openEditProfile);
-    $("me-notifs")?.addEventListener("click", showNotificationsSheet);
-    $("me-favs")?.addEventListener("click", showFavoritesSheet);
-    $("me-upgrade")?.addEventListener("click", async () => {
-      const price = Number(state.settings.proPrice || 5000);
-      if (!window.Swal) return;
-      const days = Number(state.settings.proDurationDays || 30);
-      const r = await Swal.fire({
-        title: "مزايا VIP",
-        html: `<ul class="vip-perks">${VIP_PERKS.map(([icon, text]) => `<li><i class="fa-solid ${icon}"></i> ${text}</li>`).join("")}</ul><p>${days} يوماً مقابل ${fmtSDG(price)} من رصيدك</p>`,
-        showCancelButton: true, confirmButtonText: "اشترك الآن", cancelButtonText: "إلغاء"
-      });
-      if (!r.isConfirmed) return;
-      try {
-        if (window.Swal) Swal.fire({ title: "جارٍ الترقية...", didOpen: () => Swal.showLoading(), showConfirmButton: false });
-        await api("/upgrade-pro", {});
-        if (window.Swal) Swal.close();
-        toast("تم تفعيل VIP");
-      } catch (e) { if (window.Swal) Swal.close(); alertErr(e.message); }
-    });
-  } catch (e) {
-    if (seq !== state.renderSeq) return;
-    root.innerHTML = `<div class="empty-state"><i class="fa-solid fa-triangle-exclamation"></i><h3>تعذر تحميل الملف</h3><p>${esc(e.message)}</p></div>`;
-  }
-}
-
-async function openEditProfile() {
-  if (!window.Swal) return;
-  const p = state.profile || {};
-  const r = await Swal.fire({
-    title: "تعديل الملف الشخصي",
-    html: `<div style="text-align:right;direction:rtl">
-        <input id="ep-name" class="swal2-input" placeholder="الاسم" maxlength="60" value="${esc(p.name || "")}">
-        <textarea id="ep-bio" class="swal2-textarea" placeholder="نبذة (اختياري)" maxlength="300">${esc(p.bio || "")}</textarea>
-        <label style="display:block;margin-top:6px;font-size:12px;font-weight:800">صورة الملف الشخصي (اختياري)</label>
-        <input id="ep-photo" type="file" accept="image/jpeg,image/png,image/webp">
-      </div>`,
-    showCancelButton: true, confirmButtonText: "حفظ", cancelButtonText: "إلغاء",
-    preConfirm: async () => {
-      const name = document.getElementById("ep-name").value.trim();
-      const bio = document.getElementById("ep-bio").value.trim();
-      const file = document.getElementById("ep-photo").files?.[0];
-      if (!name || name.length < 2) { Swal.showValidationMessage("أدخل اسماً صحيحاً"); return false; }
-      const upd = { name: name.slice(0, 60), bio: bio.slice(0, 300) };
-      try {
-        if (file) { Swal.showLoading(); upd.photo = await compressAndUpload(file, 600, 0.85); }
-        return upd;
-      } catch (e) { Swal.showValidationMessage(e.message); return false; }
-    }
-  });
-  if (!r.isConfirmed || !r.value) return;
-  try {
-    await api("/user-update", r.value);
-    toast("تم حفظ الملف");
-  } catch (e) {
-    try {
-      await update(R("users/" + state.user.uid), r.value);
-      toast("تم حفظ الملف");
-    } catch { alertErr(e.message); }
-  }
-}
-
-async function showNotificationsSheet() {
-  if (!state.user || !window.Swal) return;
-  const list = Object.values((await get(query(R("notifications/" + state.user.uid), limitToLast(40)))).val() || {})
-    .sort((a, b) => (b.at || 0) - (a.at || 0));
-  Swal.fire({
-    title: "الإشعارات",
-    html: list.length ? `<div style="text-align:right;direction:rtl;max-height:60vh;overflow-y:auto">${list.map((n) => `<div class="card" style="margin-bottom:8px;padding:10px;${n.read ? "opacity:.7" : ""}"><b style="font-size:13px">${esc(n.title || "")}</b><p style="font-size:12px;color:var(--text-3);margin-top:4px">${esc(n.body || "")}</p><span style="font-size:10px;color:var(--text-4)">${timeAgo(n.at)}</span></div>`).join("")}</div>` : `<p style="color:var(--text-3)">لا توجد إشعارات.</p>`,
-    showConfirmButton: false, showCloseButton: true, width: "92%"
-  });
-  try {
-    const snap = await get(R("notifications/" + state.user.uid));
-    const upd = {};
-    Object.entries(snap.val() || {}).forEach(([id, n]) => { if (!n.read) upd["notifications/" + state.user.uid + "/" + id + "/read"] = true; });
-    if (Object.keys(upd).length) await update(ref(db), upd);
-  } catch {}
-}
-
-async function showFavoritesSheet() {
-  if (!window.Swal) return;
-  const map = (await get(R("favorites/" + state.user.uid))).val() || {};
-  const ids = Object.keys(map).filter((k) => map[k] === true);
-  if (!ids.length) return Swal.fire({ title: "المفضلة", text: "لا توجد إعلانات في المفضلة.", confirmButtonText: "حسناً" });
-  const items = [];
-  for (const id of ids.slice(0, 30)) {
-    const p = (await get(R("posts/" + id))).val();
-    if (p && p.status === "active") items.push({ id, ...p });
-  }
-  Swal.fire({
-    title: "المفضلة",
-    html: items.length
-      ? `<div style="text-align:right;direction:rtl;max-height:60vh;overflow-y:auto">${items.map((p) => `
-          <button type="button" class="fav-item" data-fav-id="${esc(p.id)}"
-            style="display:block;width:100%;padding:10px;margin-bottom:6px;text-align:right;background:transparent;border:1px solid var(--border);border-radius:8px;cursor:pointer;font-family:inherit;color:var(--text-1)">
-            <b>${esc(p.game || "")}</b> — ${fmtSDG(p.price || 0)}
-          </button>`).join("")}</div>`
-      : `<p>المفضلة فارغة حالياً.</p>`,
-    showConfirmButton: false, showCloseButton: true, width: "92%",
-    didOpen: () => {
-      document.querySelectorAll("[data-fav-id]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const id = btn.dataset.favId;
-          Swal.close();
-          navigate("post", id);
-        });
-      });
-    }
-  });
-}
-
-/* ═══ 20) Google Sign-In ═══ */
-async function signInWithGoogle() {
-  if (state.signingIn) return;
-  state.signingIn = true;
-  const provider = new GoogleAuthProvider();
-  provider.setCustomParameters({ prompt: "select_account" });
-
-  try {
-    console.log("[DAMAN] Trying popup sign-in...");
-    const result = await signInWithPopup(auth, provider);
-    console.log("[DAMAN] Popup sign-in OK:", result.user.email);
-    state.signingIn = false;
-    return result.user;
-  } catch (err) {
-    console.warn("[DAMAN] Popup failed:", err.code, err.message);
-
-    if (err.code === "auth/popup-blocked" || err.code === "auth/operation-not-supported-in-this-environment") {
-      console.log("[DAMAN] Falling back to redirect...");
-      try {
-        await signInWithRedirect(auth, provider);
-        return null;
-      } catch (e2) {
-        state.signingIn = false;
-        alertErr("تعذر فتح نافذة الدخول: " + (e2.code || "") + " — " + (e2.message || ""));
-        return null;
-      }
-    }
-    if (err.code === "auth/popup-closed-by-user" || err.code === "auth/cancelled-popup-request") {
-      state.signingIn = false;
-      return null;
-    }
-    if (err.code === "auth/unauthorized-domain") {
-      state.signingIn = false;
-      alertErr("النطاق غير مصرّح به في Firebase Auth. أضف نطاق النشر الفعلي في Authorized Domains.");
-      return null;
-    }
-    if (err.code === "auth/operation-not-allowed") {
-      state.signingIn = false;
-      alertErr("تسجيل Google غير مفعّل في Firebase Console.");
-      return null;
-    }
-    if (err.code === "auth/internal-error" || err.code === "auth/network-request-failed") {
-      state.signingIn = false;
-      alertErr("فشل الاتصال بخدمة Google — فعّل VPN مؤقتاً وأعد المحاولة.\n(" + err.code + ")");
-      return null;
-    }
-    state.signingIn = false;
-    alertErr("تعذر تسجيل الدخول: " + (err.code || "") + " — " + (err.message || ""));
-    return null;
-  }
-}
-
-/* ═══ 21) Global event delegation ═══ */
-document.addEventListener("click", async (e) => {
-  const t = e.target.closest("[data-action]");
-  if (!t) return;
-  const action = t.dataset.action;
-
-  if (action === "blocked-support") { await openBlockedSupport(); return; }
-  if (action === "blocked-login") {
-    if (state.blockNotice) state.blockNotice.signingOut = false;
-    await signInWithGoogle();
-    return;
-  }
-
-  if (action === "google-signin") { await signInWithGoogle(); return; }
-
-  if (action === "signout") {
-    if (!await confirmBox("تسجيل الخروج؟")) return;
-    try { await signOut(auth); } catch {}
-    return;
-  }
-
-  if (action === "seller-edit-post") {
-    const postId = t.dataset.postId;
-    if (!state.user || !window.Swal) return;
-    const snap = await get(R("posts/" + postId));
-    const post = snap.val();
-    if (!post || post.sellerId !== state.user.uid) return alertErr("لا يمكنك تعديل هذا الإعلان");
-    const r = await Swal.fire({
-      title: "تعديل الإعلان",
-      html: `<div style="text-align:right;direction:rtl">
-        <label>السعر (ج)</label>
-        <input id="ed-price" type="number" class="swal2-input" value="${esc(post.price || "")}" min="100">
-        <label>السيرفر</label>
-        <input id="ed-server" class="swal2-input" value="${esc(post.server || "")}" maxlength="40">
-        <label>الوصف</label>
-        <textarea id="ed-desc" class="swal2-textarea" maxlength="2000">${esc(post.desc || "")}</textarea>
-      </div>`,
-      showCancelButton: true, confirmButtonText: "حفظ التعديلات", cancelButtonText: "إلغاء",
-      preConfirm: () => {
-        const price = parseInt(document.getElementById("ed-price").value, 10);
-        const server = document.getElementById("ed-server").value.trim();
-        const desc = document.getElementById("ed-desc").value.trim();
-        if (!Number.isInteger(price) || price < 100) { Swal.showValidationMessage("أدخل سعراً صحيحاً"); return false; }
-        if (desc.length < 10) { Swal.showValidationMessage("الوصف قصير جداً"); return false; }
-        return { price, server: server.slice(0, 40), desc: desc.slice(0, 2000) };
-      }
-    });
-    if (!r.isConfirmed || !r.value) return;
-    try {
-      await api("/post-edit", { postId, ...r.value });
-      toast("تم تحديث الإعلان");
-      render();
-    } catch (err) { alertErr(err.message || "تعذر تعديل الإعلان"); }
-    return;
-  }
-
-  if (action === "seller-delete-post") {
-    const postId = t.dataset.postId;
-    if (!state.user) return;
-    if (!await confirmBox("حذف الإعلان نهائياً؟", "لن يظهر في السوق بعد الحذف.")) return;
-    try {
-      await api("/post-delete", { postId });
-      toast("تم حذف الإعلان");
-      navigate("me");
-    } catch (err) { alertErr(err.message || "تعذر حذف الإعلان"); }
-    return;
-  }
-
-  if (action === "buy-post") {
-    const postId = t.dataset.postId;
-    if (!state.user) { toast("سجّل الدخول أولاً", "info"); return renderAuth($("app")); }
-    if (!await confirmBox("تأكيد الشراء؟", "سيتم حجز المبلغ من رصيدك حتى تأكيد الاستلام.")) return;
-    const idem = "buy_" + postId + "_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8);
-    try {
-      if (window.Swal) Swal.fire({ title: "جارٍ حجز المبلغ...", didOpen: () => Swal.showLoading(), showConfirmButton: false });
-      const res = await api("/buy", { postId }, { idem });
-      if (window.Swal) Swal.close();
-      toast("تم حجز مبلغك بأمان");
-      navigate("chat", res.chatId);
-    } catch (err) { if (window.Swal) Swal.close(); alertErr(err.message); }
-    return;
-  }
-
-  if (action === "chat-post") {
-    const postId = t.dataset.postId;
-    if (!state.user) { toast("سجّل الدخول أولاً", "info"); return renderAuth($("app")); }
-    try {
-      if (window.Swal) Swal.fire({ title: "جارٍ فتح الدردشة...", didOpen: () => Swal.showLoading(), showConfirmButton: false });
-      const res = await api("/chat-open", { postId });
-      if (window.Swal) Swal.close();
-      navigate("chat", res.chatId);
-    } catch (err) { if (window.Swal) Swal.close(); alertErr(err.message); }
-    return;
-  }
-
-  if (action === "toggle-fav") {
-    const postId = t.dataset.postId;
-    if (!state.user) { toast("سجّل الدخول أولاً", "info"); return; }
-    try {
-      const current = (await get(R("favorites/" + state.user.uid + "/" + postId))).val() === true;
-      if (current) await remove(R("favorites/" + state.user.uid + "/" + postId));
-      else await set(R("favorites/" + state.user.uid + "/" + postId), true);
-      toast(current ? "أُزيل من المفضلة" : "أُضيف للمفضلة");
-      render();
-    } catch (err) { alertErr(err.message); }
-    return;
-  }
-
-  if (action === "share-post") {
-    const postId = t.dataset.postId;
-    const url = location.origin + "/#post/" + postId;
-    if (navigator.share) { try { await navigator.share({ title: "إعلان على DAMAN", url }); } catch {} }
-    else copyText(url);
-    return;
-  }
-
-  if (action === "report-post") {
-    const postId = t.dataset.postId;
-    if (!state.user) { toast("سجّل الدخول أولاً", "info"); return; }
-    if (!window.Swal) return;
-    const r = await Swal.fire({
-      title: "الإبلاغ عن الإعلان", input: "select",
-      inputOptions: { spam: "محتوى مزعج", fraud: "احتيال", fake: "إعلان وهمي", other: "أخرى" },
-      inputPlaceholder: "اختر السبب",
-      showCancelButton: true, confirmButtonText: "إبلاغ", cancelButtonText: "إلغاء"
-    });
-    if (!r.isConfirmed || !r.value) return;
-    try { await api("/report", { targetType: "post", targetId: postId, reason: r.value }); toast("تم إرسال البلاغ"); }
-    catch (err) { alertErr(err.message); }
-    return;
-  }
-});
-
-/* ═══ 22) Boot ═══ */
-function boot() {
-  setupHeaderEvents();
-  applyThemeIcon();
-
-  if ("serviceWorker" in navigator) {
-    window.addEventListener("load", () => {
-      navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" }).catch(() => {});
-    });
-  }
-
-  loadSettings().catch(() => {});
-
-  getRedirectResult(auth)
-    .then((res) => {
-      if (res && res.user) console.log("[DAMAN] Redirect sign-in OK:", res.user.email);
-      else console.log("[DAMAN] No redirect result (normal)");
-    })
-    .catch((err) => {
-      console.error("[DAMAN] Redirect error:", err);
-      if (err && err.code && err.code !== "auth/no-auth-event") {
-        alertErr("تعذر إكمال الدخول: " + (err.code || "") + " — " + (err.message || ""));
-      }
-    });
-
-  onAuthStateChanged(auth, async (user) => {
-    if (state.profileUnsub) { state.profileUnsub(); state.profileUnsub = null; }
-    if (state.notifUnsub) { state.notifUnsub(); state.notifUnsub = null; }
-    if (state.userNotifsUnsub) { state.userNotifsUnsub(); state.userNotifsUnsub = null; }
-    if (state.chatsUnsub) { state.chatsUnsub(); state.chatsUnsub = null; }
-
-    state.user = user || null;
-    if (user && state.blockNotice?.uid === user.uid) {
-      state.blockNotice.signingOut = false;
-    } else if (user && state.blockNotice?.uid !== user.uid) {
-      state.blockNotice = null;
-    }
-    state.profile = null;
-    state.sellers.clear();
-    state.myLikes = new Set();
-    state.route = parseHash();
-    state.signingIn = false;
-
-    if (user) {
-      console.log("[DAMAN] User signed in:", user.email, user.uid);
-      try {
-        await ensureUserRecord(user);
-        subscribeProfile(user.uid);
-        subscribeUserBadges(user.uid);
-      } catch (e) {
-        console.error("[DAMAN] profile init failed:", e);
-        alertErr(e.message || "تعذر تحميل الملف الشخصي");
-      }
-    }
-    updateHeaderBalance();
-    render();
-  });
-}
-
-boot();
+       
