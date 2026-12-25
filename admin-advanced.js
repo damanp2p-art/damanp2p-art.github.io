@@ -13,6 +13,8 @@ import {
   onValue, query, limitToLast
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 
+const SAFE_CHAT_ID = /^[A-Za-z0-9_-]{4,128}$/;
+
 function idemKey(prefix = "adv") {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 }
@@ -235,7 +237,7 @@ let currentChatUnsub = null;
 
 async function openChat(chatId) {
   if (currentChatUnsub) { try { currentChatUnsub(); } catch {} currentChatUnsub = null; }
-  if (!chatId) return;
+  if (!chatId || !SAFE_CHAT_ID.test(String(chatId))) return;
 
   const root = $("chat-root");
   if (!root) return;
@@ -323,9 +325,10 @@ async function openChat(chatId) {
       const inp = $("admin-chat-input");
       const txt = inp.value.trim();
       if (!txt) return;
+      const idem = idemKey("adm_msg");
       inp.value = "";
       try {
-        await api("/admin-chat-send", { chatId, text: txt });
+        await api("/admin-chat-send", { chatId, text: txt }, { idem });
       } catch (e) { alertErr(e); inp.value = txt; }
     };
     $("admin-chat-send")?.addEventListener("click", send);
@@ -741,7 +744,7 @@ window.__adminAddAdmin = async () => {
     loadingClose();
     if (!target) return alertErr(new Error("لم يُعثر على مستخدم بهذا البريد. يجب أن يكون مسجلاً أولاً."));
     loading("جارٍ الإضافة...");
-    await api("/admin-add", { uid: target.id, role: r.value.role });
+    await api("/admin-add", { uid: target.id, role: r.value.role }, { idem: idemKey("adm_add") });
     loadingClose();
     toast("تمت الإضافة");
     window.__damanRender();
@@ -760,7 +763,7 @@ window.__adminChangeAdminRole = async (uid, currentRole) => {
   if (!r.isConfirmed) return;
   try {
     loading();
-    await api("/admin-add", { uid, role: r.value });
+    await api("/admin-add", { uid, role: r.value }, { idem: idemKey("adm_role") });
     loadingClose();
     toast("تم التحديث");
     window.__damanRender();
@@ -774,8 +777,9 @@ window.__adminRemoveAdmin = async (uid) => {
 
 /* Chat actions */
 window.__adminChatSend = async (chatId, text) => {
+  if (!SAFE_CHAT_ID.test(String(chatId || ""))) return alertErr(new Error("معرّف دردشة غير صالح"));
   try {
-    await api("/admin-chat-send", { chatId, text });
+    await api("/admin-chat-send", { chatId, text }, { idem: idemKey("adm_msg") });
   } catch (e) { alertErr(e); }
 };
 
