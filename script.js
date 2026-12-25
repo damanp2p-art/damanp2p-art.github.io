@@ -1655,7 +1655,7 @@ async function renderPostDetail(root, postId) {
       if (photos.length) openLightbox(photos, state.galleryIndex);
     });
     root.querySelector("[data-seller-id]")?.addEventListener("click", () => {
-      if (!state.user) return toast("سجّل الدخول أولاً", "info");
+      if (!state.user) return promptSignup();
       navigate("user", post.sellerId);
     });
     root.querySelector('[data-action="go-feed"]')?.addEventListener("click", () => navigate("feed"));
@@ -2816,7 +2816,7 @@ document.addEventListener("click", async (e) => {
 
   if (action === "buy-post") {
     const postId = t.dataset.postId;
-    if (!state.user) { toast("سجّل الدخول أولاً", "info"); return renderAuth($("app")); }
+    if (!state.user) return promptSignup();
     if (!await confirmBox("تأكيد الشراء؟", "سيتم حجز المبلغ من رصيدك حتى تأكيد الاستلام.")) return;
     const idem = "buy_" + postId + "_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8);
     try {
@@ -2831,7 +2831,7 @@ document.addEventListener("click", async (e) => {
 
   if (action === "chat-post") {
     const postId = t.dataset.postId;
-    if (!state.user) { toast("سجّل الدخول أولاً", "info"); return renderAuth($("app")); }
+    if (!state.user) return promptSignup();
     try {
       if (window.Swal) Swal.fire({ title: "جارٍ فتح الدردشة...", didOpen: () => Swal.showLoading(), showConfirmButton: false });
       const res = await api("/chat-open", { postId });
@@ -2843,7 +2843,7 @@ document.addEventListener("click", async (e) => {
 
   if (action === "toggle-fav") {
     const postId = t.dataset.postId;
-    if (!state.user) { toast("سجّل الدخول أولاً", "info"); return; }
+    if (!state.user) return promptSignup();
     try {
       const current = (await get(R("favorites/" + state.user.uid + "/" + postId))).val() === true;
       if (current) await remove(R("favorites/" + state.user.uid + "/" + postId));
@@ -2864,7 +2864,7 @@ document.addEventListener("click", async (e) => {
 
   if (action === "report-post") {
     const postId = t.dataset.postId;
-    if (!state.user) { toast("سجّل الدخول أولاً", "info"); return; }
+    if (!state.user) return promptSignup();
     if (!window.Swal) return;
     const r = await Swal.fire({
       title: "الإبلاغ عن الإعلان", input: "select",
