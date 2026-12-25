@@ -283,19 +283,22 @@ const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const getFB = () => window.FB_READY;
+const idemKey = (p = "kyc") => `${p}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 
 function toast(msg) {
   const t = $("#toast"); t.textContent = msg; t.classList.add("show");
   clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove("show"), 2600);
 }
 
-async function api(path, body = {}) {
+async function api(path, body = {}, idem = null) {
   const f = await getFB();
   if (!f.uid) throw new Error("يجب تسجيل الدخول أولاً");
   const token = await f.auth.currentUser.getIdToken();
+  const headers = { "Content-Type": "application/json", "Authorization": "Bearer " + token };
+  if (idem) headers["X-Idempotency-Key"] = idem;
   const r = await fetch(WORKER_URL + path, {
     method: "POST",
-    headers: { "Content-Type": "application/json", "Authorization": "Bearer " + token },
+    headers,
     body: JSON.stringify(body)
   });
   const d = await r.json().catch(() => ({}));
@@ -308,7 +311,7 @@ async function api(path, body = {}) {
   return d;
 }
 
-async function uploadBlob(blob, maxDim = 1000) {
+async function uploadBlob(blob, maxDim = 1000, sideTag = "img") {
   const dataUrl = await new Promise((res, rej) => {
     const fr = new FileReader();
     fr.onload = () => res(fr.result);
@@ -330,7 +333,7 @@ async function uploadBlob(blob, maxDim = 1000) {
   canvas.width = width; canvas.height = height;
   canvas.getContext("2d").drawImage(img, 0, 0, width, height);
   const b64 = canvas.toDataURL("image/jpeg", 0.82).split(",")[1];
-  const res = await api("/upload", { data: b64, mime: "image/jpeg" });
+  const res = await api("/upload", { data: b64, mime: "image/jpeg" }, idemKey("up_" + sideTag));
   if (!res.url) throw new Error("فشل رفع الصورة");
   return res.url;
 }
@@ -415,7 +418,6 @@ function initStep2() {
     $$("#docSeg button").forEach(x => x.classList.toggle("on", x === b));
     state.docType = b.dataset.doc;
     const passport = state.docType === "passport";
-    // v1.6.4: clear back image when switching to passport
     if (passport) { state.back = null; state.idUrls.back = null; renderDrop("back"); }
     $("#dropBack").classList.toggle("hidden", passport);
     $("#frontTitle").textContent = passport ? "صفحة البيانات في الجواز" : "الوجه الأمامي";
@@ -457,6 +459,7 @@ function stopCamera() {
 
 let prevGray = null;
 function motionScore() {
+  if (video.readyState < 2) return 0;
   mctx.drawImage(video, 0, 0, 48, 48);
   const d = mctx.getImageData(0, 0, 48, 48).data;
   const gray = new Uint8Array(48 * 48);
@@ -467,7 +470,6 @@ function motionScore() {
   return diff / gray.length;
 }
 
-// v1.6.4: real face detection when available, graceful fallback otherwise
 let faceDetectorInstance = null;
 function getFaceDetector() {
   if (faceDetectorInstance) return faceDetectorInstance;
@@ -529,6 +531,7 @@ async function startLiveness() {
       }
       if (m > MOTION_THRESHOLD && faceOk && Date.now() - lastShot > 700) {
         const blob = await captureFrame();
+        if (!blob) continue;
         state.frames.push(blob); lastShot = Date.now(); got++;
         const slot = $("#shot" + (state.frames.length - 1));
         if (slot) { slot.classList.add("full"); slot.innerHTML = `<img alt="" src="${URL.createObjectURL(blob)}">`; }
@@ -555,7 +558,7 @@ async function finishLiveness() {
     const urls = [];
     for (const [n, blob] of state.frames.entries()) {
       $("#procText").textContent = `جاري رفع الصورة ${n + 1} من ${TOTAL_SHOTS}...`;
-      urls.push(await uploadBlob(blob));
+      urls.push(await uploadBlob(blob, 1000, "selfie_" + n));
     }
     state.frameUrls = urls;
     state.livenessDone = true;
@@ -583,7 +586,6 @@ function validateForm() {
   const v = id => $("#" + id).value.trim();
   let ok = true;
   ok &= setErr("fFull", v("fFull").split(/\s+/).length >= 3 ? "" : "اكتب الاسم الثلاثي على الأقل كما في الهوية");
-  // v1.6.4: normalize Arabic-Indic digits before validation
   const idNorm = v("fId").replace(/[٠-٩]/g, d => "٠١٢٣٤٥٦٧٨٩".indexOf(d));
   ok &= setErr("fId", /^[A-Za-z0-9]{6,20}$/.test(idNorm) ? "" : "رقم الهوية غير صالح (6 إلى 20 حرفًا أو رقمًا)");
   const bd = v("fBirth"), age = bd ? (Date.now() - new Date(bd)) / 31557600000 : 0;
@@ -599,12 +601,12 @@ async function submitKyc() {
 
   $("#s4btns").classList.add("hidden"); $("#submitLoader").classList.remove("hidden");
   try {
-    // v1.6.4: normalize Arabic-Indic digits before submission
     const idNumber = $("#fId").value.trim().toUpperCase().replace(/[٠-٩]/g, d => "٠١٢٣٤٥٦٧٨٩".indexOf(d));
 
-    state.idUrls.front = await uploadBlob(state.front);
-    if (state.back) state.idUrls.back = await uploadBlob(state.back);
+    state.idUrls.front = await uploadBlob(state.front, 1000, "id_front");
+    if (state.back) state.idUrls.back = await uploadBlob(state.back, 1000, "id_back");
 
+    const midFrame = state.frameUrls[Math.floor(state.frameUrls.length / 2)] || state.frameUrls[0];
     await api("/kyc-submit", {
       fullName: $("#fFull").value.trim(),
       docType: state.docType === "passport" ? "passport" : "national_id",
@@ -614,9 +616,9 @@ async function submitKyc() {
       address: $("#fAddr").value.trim(),
       idFrontUrl: state.idUrls.front,
       idBackUrl: state.idUrls.back || null,
-      selfieUrl: state.frameUrls[0],
+      selfieUrl: midFrame,
       selfieFrames: state.frameUrls
-    });
+    }, idemKey("kyc_sub"));
 
     state.blocked = true;
     $("#existingT").textContent = "طلبك قيد المراجعة";
