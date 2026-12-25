@@ -790,3 +790,6 @@ html:not(.dark) { --brand-tx: #6d28d9; --warn-tx: #c2410c; }
   .vip-viewport { overflow-x: auto; }
   .vip-track { animation: none !important; }
 }
+
+/* Guest header: sign-up button */
+.btn-signup { display:inline-flex; align-items:center; gap:6px; min-height:36px; padding:0 14px; border-radius:10px; background:#7c3aed; color:#fff; font:inherit; font-size:12px; font-weight:800; white-space:nowrap; cursor:pointer; border:0; }
