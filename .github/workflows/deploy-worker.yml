@@ -19,13 +19,9 @@ jobs:
         with:
           node-version: 20
 
-      - name: Run optional patch
-        if: ${{ hashFiles('patch.mjs') != '' }}
-        run: node patch.mjs
-
       - name: Deploy to Cloudflare
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: deploy --keep-vars
+          command: deploy --config wrangler.toml --keep-vars
