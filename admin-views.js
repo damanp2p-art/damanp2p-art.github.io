@@ -30,6 +30,7 @@ window.__adminDebouncedFilter = (view, key, val) => {
   filterTimers.set(view, timer);
 };
 window.__damanClearSelection = () => clearSelection();
+window.__adminClearSelection = window.__damanClearSelection;
 window.__damanLoadMore = (view) => {
   state.pageState[view] = (state.pageState[view] || 1) + 1;
   window.__damanRender();
