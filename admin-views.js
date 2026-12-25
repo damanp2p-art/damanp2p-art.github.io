@@ -52,9 +52,9 @@ function emptyBox(title = "لا توجد بيانات") {
 function imgs(photos) {
   return Object.values(photos || {}).filter(x => typeof x === "string" && /^https:\/\//.test(x));
 }
-function thumbs(arr) {
+function thumbs(arr, selfies = []) {
   if (!arr || !arr.length) return "";
-  return `<div style="display:flex;gap:6px;overflow-x:auto;margin:8px 0;padding-bottom:4px" class="hide-scroll">${arr.map(u => `<img src="${esc(u)}" style="width:64px;height:64px;object-fit:cover;border-radius:8px;cursor:pointer;border:1px solid var(--border);flex-shrink:0" onclick="window.__adminZoom('${esc(u)}')">`).join("")}</div>`;
+  return `<div style="display:flex;gap:6px;overflow-x:auto;margin:8px 0;padding-bottom:4px" class="hide-scroll" data-selfies="${esc(selfies.join(" "))}">${arr.map(u => `<img src="${esc(u)}" style="width:64px;height:64px;object-fit:cover;border-radius:8px;cursor:pointer;border:1px solid var(--border);flex-shrink:0" onclick="window.__adminZoom('${esc(u)}')">`).join("")}</div>`;
 }
 window.__adminZoom = (url) => {
   if (window.Swal) Swal.fire({ imageUrl: url, imageWidth: "100%", showConfirmButton: false, showCloseButton: true, background: "#0a0a0a" });
@@ -272,7 +272,8 @@ async function viewKyc() {
     const idImgs = [];
     if (v.idImages?.front) idImgs.push(["أمامي", v.idImages.front]);
     if (v.idImages?.back) idImgs.push(["خلفي", v.idImages.back]);
-    if (v.selfieUrl) idImgs.push(["سيلفي", v.selfieUrl]);
+    const selfies = v.selfieFrames?.length ? Object.values(v.selfieFrames) : [v.selfieUrl].filter(Boolean);
+    selfies.forEach((u, i) => idImgs.push([`سيلفي ${i + 1}`, u]));
 
     return `
       <div class="card">
@@ -289,7 +290,7 @@ async function viewKyc() {
           <div class="info-cell"><span class="info-label">السكن</span><span class="info-value">${esc(v.address || "—")}</span></div>
         </div>
 
-        ${idImgs.length ? `<div style="margin-top:8px"><span class="info-label">الصور</span>${thumbs(idImgs.map(x => x[1]))}</div>` : ""}
+        ${idImgs.length ? `<div style="margin-top:8px"><span class="info-label">الصور</span>${thumbs(idImgs.map(x => x[1]), selfies)}</div>` : ""}
 
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;border-top:1px solid var(--border);padding-top:8px">
           <button class="btn btn-ghost" onclick="window.__adminUserInfo('${esc(v.id)}')"><i class="fa-solid fa-user"></i> المستخدم</button>
@@ -1000,7 +1001,7 @@ window.__adminUserInfo = async (uid) => {
            <div class="info-cell"><span class="info-label">العمل</span><span class="info-value">${esc(vf.job || "—")}</span></div>
          </div>
          ${vf.idImages?.front ? thumbs([vf.idImages.front]) : ""}
-         ${vf.selfieUrl ? thumbs([vf.selfieUrl]) : ""}`
+         ${vf.selfieUrl ? thumbs(Object.values(vf.selfieFrames || [vf.selfieUrl]), Object.values(vf.selfieFrames || [])) : ""}`
       : `<p style="font-size:11px;color:var(--text-4);text-align:center;padding:20px">${(state.admin?.role === "owner" || state.admin?.role === "super_admin") ? "لا يوجد توثيق" : "لا تملك صلاحية رؤية بيانات التوثيق"}</p>`;
 
     Swal.fire({
