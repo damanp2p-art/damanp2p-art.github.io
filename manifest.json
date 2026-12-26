@@ -1,0 +1,19 @@
+{
+  "name": "ضمان DAMAN P2P — سوق الحسابات الآمن",
+  "short_name": "DAMAN",
+  "version": "1.6.4",
+  "description": "منصة وساطة آمنة لبيع وشراء حسابات الألعاب في السودان.",
+  "lang": "ar",
+  "dir": "rtl",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0a0a0a",
+  "theme_color": "#8b5cf6",
+  "categories": ["shopping", "finance", "games"],
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+  ]
+}
