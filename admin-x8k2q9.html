@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>لوحة التحكم — DAMAN</title>
+<meta name="robots" content="noindex,nofollow">
+<meta name="theme-color" content="#0a0a0a">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" crossorigin="anonymous" referrerpolicy="no-referrer">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/sweetalert2@11.10.5/dist/sweetalert2.min.css">
+<script>try{var t=localStorage.getItem('daman-admin-theme');if(t!=='light')document.documentElement.classList.add('dark')}catch(e){document.documentElement.classList.add('dark')}</script>
+<link rel="stylesheet" href="admin-style.css?v=2">
+</head>
+<body>
+
+<header id="header">
+  <div class="header-inner">
+    <div class="brand">
+      <div class="brand-mark">D</div>
+      <div class="brand-text">
+        <div class="brand-title">لوحة التحكم</div>
+        <div class="brand-sub">ضمان DAMAN</div>
+      </div>
+    </div>
+    <div class="header-actions">
+      <button type="button" class="icon-btn" id="btn-search" title="بحث سريع (Ctrl+K)"><i class="fa-solid fa-magnifying-glass"></i></button>
+      <button type="button" class="icon-btn" id="btn-theme" title="الوضع"><i class="fa-solid fa-circle-half-stroke"></i></button>
+      <div class="user-chip">
+        <div class="user-meta">
+          <div class="user-name" id="adm-email">—</div>
+          <div class="user-role" id="adm-role">—</div>
+        </div>
+        <div class="user-avatar" id="adm-avatar">?</div>
+      </div>
+      <button type="button" class="icon-btn" id="btn-logout" title="خروج"><i class="fa-solid fa-right-from-bracket"></i></button>
+    </div>
+  </div>
+  <nav id="tabs"><div class="tabs-inner" id="tabs-inner"></div></nav>
+</header>
+
+
+
+<main id="app">
+  <div id="auth-screen" class="auth-screen">
+    <div class="auth-card">
+      <div class="auth-logo" aria-hidden="true">D</div>
+      <h1 class="auth-title">لوحة التحكم</h1>
+      <p class="auth-sub">مخصصة للمشرفين فقط — سجّل الدخول بحساب Google المصرّح به.</p>
+      <button type="button" class="auth-google" id="btn-admin-login">
+        <i class="fa-brands fa-google" style="color:#EA4335"></i>
+        متابعة باستخدام Google
+      </button>
+    </div>
+  </div>
+  <div id="panel-root" class="hidden"></div>
+  <div id="bulk-bar" class="bulk-bar">
+    <span class="bulk-count" id="bulk-count">0 محدد</span>
+    <div class="bulk-actions" id="bulk-actions"></div>
+  </div>
+</main>
+
+<div id="chat-root"></div>
+
+<div id="gsearch" class="hidden" role="dialog" aria-modal="true">
+  <div class="gsearch-backdrop"></div>
+  <div class="gsearch-box">
+    <input id="gsearch-input" placeholder="ابحث: اسم، بريد، UID، إعلان..." autocomplete="off">
+    <div id="gsearch-results" class="gsearch-results"></div>
+  </div>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/sweetalert2@11.10.5/dist/sweetalert2.all.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+<script src="https://cdn.sheetjs.com/xlsx-0.20.1/package/dist/xlsx.full.min.js"></script>
+<script src="pay-logos.js"></script>
+
+<script type="module" src="admin-utils.js"></script>
+<script type="module" src="admin-auth.js"></script>
+<script type="module" src="admin-views.js"></script>
+<script type="module" src="admin-advanced.js"></script>
+<script type="module" src="admin-forensics.js"></script>
+</body>
+</html>
