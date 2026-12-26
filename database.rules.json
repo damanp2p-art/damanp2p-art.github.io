@@ -1,0 +1,431 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "settings": {
+      ".read": true,
+      ".write": false
+    },
+    "payment_methods": {
+      ".read": true,
+      ".write": false
+    },
+    "wanted_posts": {
+      ".read": true,
+      ".write": false
+    },
+    "stores": {
+      ".read": true,
+      ".write": false
+    },
+    "store_usernames": {
+      ".read": true,
+      ".write": false
+    },
+    "ratings": {
+      ".read": true,
+      ".write": false
+    },
+    "public_profiles": {
+      ".read": true,
+      ".write": false,
+      "$uid": {
+        "name": {
+          ".validate": "newData.isString() && newData.val().length <= 60"
+        },
+        "bio": {
+          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 300)"
+        },
+        "photo": {
+          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 500 && newData.val().matches(/^https:\\/\\/[a-z0-9-]+\\.ibb\\.co\\/.+$/))"
+        }
+      }
+    },
+    "posts": {
+      ".read": "(query.orderByChild == 'status' && query.equalTo == 'active') || (auth != null && query.orderByChild == 'sellerId' && query.equalTo == auth.uid) || (auth != null && root.child('admins').child(auth.uid).child('role').exists())",
+      "$postId": {
+        ".write": "auth != null && ((!data.exists() && newData.child('sellerId').val() == auth.uid && newData.child('status').val() == 'pending') || (data.exists() && data.child('sellerId').val() == auth.uid && data.child('status').val() == 'pending' && (!newData.exists() || newData.child('status').val() == 'pending')))",
+        ".validate": "newData.hasChildren(['game','price','desc','sellerId','sellerName','createdAt','status']) && (data.exists() || (root.child('users').child(auth.uid).child('verified').val() === true && root.child('users').child(auth.uid).child('suspended').val() !== true)) && (data.exists() || newData.parent().parent().child('cooldowns').child(auth.uid).child('post').child('id').val() == $postId && newData.parent().parent().child('cooldowns').child(auth.uid).child('post').child('at').val() == now)",
+        "game": {
+          ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 40"
+        },
+        "server": {
+          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 40)"
+        },
+        "price": {
+          ".validate": "newData.isNumber() && newData.val() >= 100 && newData.val() <= 100000000 && newData.val() % 1 === 0"
+        },
+        "desc": {
+          ".validate": "newData.isString() && newData.val().length >= 10 && newData.val().length <= 2000"
+        },
+        "sellerId": {
+          ".validate": "newData.val() == auth.uid"
+        },
+        "sellerName": {
+          ".validate": "newData.isString() && newData.val().length <= 60"
+        },
+        "sellerIsPro": {
+          ".validate": "newData.isBoolean() && (newData.val() == false || root.child('users').child(auth.uid).child('proUntil').val() > now)"
+        },
+        "createdAt": {
+          ".validate": "newData.isNumber() && newData.val() > 0"
+        },
+        "status": {
+          ".validate": "newData.val() == 'pending'"
+        },
+        "photos": {
+          ".validate": "newData.exists()",
+          "$photoKey": {
+            ".validate": "newData.isString() && newData.val().length <= 500 && newData.val().matches(/^https:\\/\\/[a-z0-9-]+\\.ibb\\.co\\/.+$/) && $photoKey.matches(/^p([0-9]|1[01])$/)"
+          }
+        },
+        "featured": {
+          ".validate": "newData.val() == data.val()"
+        },
+        "views": {
+          ".validate": "newData.val() == data.val()"
+        },
+        "likes": {
+          ".validate": "newData.val() == data.val()"
+        },
+        "buyerId": {
+          ".validate": "newData.val() == data.val()"
+        },
+        "soldAt": {
+          ".validate": "newData.val() == data.val()"
+        },
+        ".read": "data.child('status').val() == 'active' || (auth != null && (data.child('sellerId').val() == auth.uid || data.child('buyerId').val() == auth.uid || root.child('admins').child(auth.uid).child('role').exists()))",
+        "$other": {
+          ".validate": false
+        }
+      },
+      ".indexOn": [
+        "status",
+        "sellerId"
+      ]
+    },
+    "users": {
+      ".read": "auth != null && root.child('admins').child(auth.uid).child('role').exists()",
+      "$uid": {
+        ".read": "auth != null && (auth.uid == $uid || root.child('admins').child(auth.uid).child('role').exists())",
+        "name": {
+          ".read": true,
+          ".write": "auth != null && auth.uid == $uid",
+          ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 60"
+        },
+        "photo": {
+          ".read": true,
+          ".write": "auth != null && auth.uid == $uid",
+          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 500 && newData.val().matches(/^https:\\/\\/[a-z0-9-]+\\.ibb\\.co\\/.+$/))"
+        },
+        "bio": {
+          ".read": true,
+          ".write": "auth != null && auth.uid == $uid",
+          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 300)"
+        },
+        "lastSeen": {
+          ".read": true,
+          ".write": "auth != null && auth.uid == $uid",
+          ".validate": "newData.isNumber()"
+        },
+        "deviceInfo": {
+          ".write": "auth != null && auth.uid == $uid",
+          ".validate": "newData.isString() && newData.val().length <= 200"
+        },
+        "storeSlug": {
+          ".read": true
+        },
+        "verified": {
+          ".read": true
+        },
+        "ratingAvg": {
+          ".read": true
+        },
+        "ratingCount": {
+          ".read": true
+        },
+        "completedDeals": {
+          ".read": true
+        },
+        "proUntil": {
+          ".read": true
+        },
+        "isPro": {
+          ".read": true
+        },
+        "balance": {
+          ".read": "auth != null && (auth.uid == $uid || root.child('admins').child(auth.uid).child('role').exists())"
+        },
+        "kycStatus": {
+          ".read": "auth != null && (auth.uid == $uid || root.child('admins').child(auth.uid).child('role').exists())"
+        },
+        "suspended": {
+          ".read": "auth != null && (auth.uid == $uid || root.child('admins').child(auth.uid).child('role').exists())"
+        },
+        "banReason": {
+          ".read": "auth != null && (auth.uid == $uid || root.child('admins').child(auth.uid).child('role').exists())"
+        },
+        "strikes": {
+          ".read": "auth != null && (auth.uid == $uid || root.child('admins').child(auth.uid).child('role').exists())"
+        },
+        "idHash": {
+          ".read": "auth != null && (auth.uid == $uid || root.child('admins').child(auth.uid).child('role').exists())"
+        },
+        "adminNote": {
+          ".read": "auth != null && root.child('admins').child(auth.uid).child('role').exists()"
+        }
+      }
+    },
+    "admins": {
+      ".read": "auth != null && root.child('admins').child(auth.uid).child('role').val() == 'owner'",
+      "$uid": {
+        ".read": "auth != null && auth.uid == $uid",
+        ".write": false
+      }
+    },
+    "favorites": {
+      "$uid": {
+        ".read": "auth != null && auth.uid == $uid",
+        ".write": "auth != null && auth.uid == $uid",
+        "$postId": {
+          ".validate": "!newData.exists() || (newData.isBoolean()) && (!newData.exists() || root.child('posts').child($postId).exists())"
+        }
+      }
+    },
+    "chats": {
+      ".read": "auth != null && root.child('admins').child(auth.uid).child('role').exists()",
+      "$chatId": {
+        ".read": "auth != null && (data.child('buyerId').val() == auth.uid || data.child('sellerId').val() == auth.uid || root.child('admins').child(auth.uid).child('role').exists())",
+        "messages": {
+          "$msgId": {
+            ".write": "auth != null && !data.exists() && newData.exists() && root.child('chats').child($chatId).child('closed').val() != true && root.child('chats').child($chatId).child('frozen').val() != true && (root.child('chats').child($chatId).child('buyerId').val() == auth.uid || root.child('chats').child($chatId).child('sellerId').val() == auth.uid)",
+            ".validate": "newData.hasChildren(['text','senderId','at','type']) && newData.parent().parent().parent().parent().child('cooldowns').child(auth.uid).child('msg').child('id').val() == $msgId && newData.parent().parent().parent().parent().child('cooldowns').child(auth.uid).child('msg').child('at').val() == now",
+            "text": {
+              ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 4000"
+            },
+            "senderId": {
+              ".validate": "newData.val() == auth.uid"
+            },
+            "at": {
+              ".validate": "newData.isNumber() && newData.val() > 0"
+            },
+            "type": {
+              ".validate": "newData.val() == 'text' || newData.val() == 'image'"
+            },
+            "$other": {
+              ".validate": false
+            }
+          }
+        },
+        "adminRead": {
+          ".write": "auth != null && (root.child('chats').child($chatId).child('buyerId').val() == auth.uid || root.child('chats').child($chatId).child('sellerId').val() == auth.uid)",
+          ".validate": "newData.isBoolean()"
+        }
+      }
+    },
+    "user_chats": {
+      "$uid": {
+        ".read": "auth != null && auth.uid == $uid",
+        "$chatId": {
+          ".write": "auth != null && (auth.uid == $uid || (data.child('otherId').val() == auth.uid && newData.exists()))",
+          "otherId": {
+            ".validate": "data.val() == null || newData.val() == data.val()"
+          },
+          "otherName": {
+            ".validate": "data.val() == null || newData.val() == data.val()"
+          },
+          "dealId": {
+            ".validate": "data.val() == null || newData.val() == data.val()"
+          },
+          "lastAt": {
+            ".validate": "newData.isNumber()"
+          },
+          "lastMessage": {
+            ".validate": "newData.isString() && newData.val().length <= 80"
+          },
+          "unread": {
+            ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 10000"
+          }
+        }
+      }
+    },
+    "notifications": {
+      "$uid": {
+        ".read": "auth != null && auth.uid == $uid",
+        "$nid": {
+          "read": {
+            ".write": "auth != null && auth.uid == $uid",
+            ".validate": "newData.isBoolean()"
+          }
+        }
+      }
+    },
+    "ledger": {
+      "$uid": {
+        ".read": "auth != null && (auth.uid == $uid || root.child('admins').child(auth.uid).child('role').val() == 'owner' || root.child('admins').child(auth.uid).child('role').val() == 'super_admin')",
+        ".write": false
+      }
+    },
+    "audit_logs": {
+      ".read": "auth != null && root.child('admins').child(auth.uid).child('role').exists()",
+      ".write": false
+    },
+    "user_verifications": {
+      ".read": "auth != null && (root.child('admins').child(auth.uid).child('role').val() == 'owner' || root.child('admins').child(auth.uid).child('role').val() == 'super_admin')",
+      "$uid": {
+        ".read": "auth != null && (auth.uid == $uid || root.child('admins').child(auth.uid).child('role').val() == 'owner' || root.child('admins').child(auth.uid).child('role').val() == 'super_admin')",
+        ".write": false
+      }
+    },
+    "deals": {
+      ".read": "auth != null && root.child('admins').child(auth.uid).child('role').exists()",
+      "$dealId": {
+        ".read": "auth != null && (data.child('buyerId').val() == auth.uid || data.child('sellerId').val() == auth.uid || root.child('admins').child(auth.uid).child('role').exists())",
+        ".write": false
+      }
+    },
+    "deposits": {
+      ".read": "auth != null && root.child('admins').child(auth.uid).child('role').exists()",
+      "$id": {
+        ".read": "auth != null && (data.child('userId').val() == auth.uid || root.child('admins').child(auth.uid).child('role').exists())",
+        ".write": false
+      }
+    },
+    "withdrawals": {
+      ".read": "auth != null && root.child('admins').child(auth.uid).child('role').exists()",
+      "$id": {
+        ".read": "auth != null && (data.child('userId').val() == auth.uid || root.child('admins').child(auth.uid).child('role').exists())",
+        ".write": false
+      }
+    },
+    "disputes": {
+      ".read": "auth != null && root.child('admins').child(auth.uid).child('role').exists()",
+      "$id": {
+        ".read": "auth != null && (data.child('buyerId').val() == auth.uid || data.child('sellerId').val() == auth.uid || root.child('admins').child(auth.uid).child('role').exists())",
+        ".write": false
+      }
+    },
+    "reports": {
+      ".read": "auth != null && root.child('admins').child(auth.uid).child('role').exists()",
+      ".write": false
+    },
+    "promo_codes": {
+      ".read": "auth != null && root.child('admins').child(auth.uid).child('role').exists()",
+      ".write": false
+    },
+    "pending_payouts": {
+      ".read": "auth != null && root.child('admins').child(auth.uid).child('role').exists()",
+      ".write": false
+    },
+    "refund_queue": {
+      ".read": "auth != null && root.child('admins').child(auth.uid).child('role').exists()",
+      ".write": false
+    },
+    "credit_queue": {
+      ".read": "auth != null && root.child('admins').child(auth.uid).child('role').exists()",
+      ".write": false
+    },
+    "kyc_ids": {
+      ".read": false,
+      ".write": false
+    },
+    "idempotency": {
+      ".read": false,
+      ".write": false
+    },
+    "rate_limits": {
+      ".read": false,
+      ".write": false
+    },
+    "transfer_index": {
+      ".read": false,
+      ".write": false
+    },
+    "receipt_hashes": {
+      ".read": false,
+      ".write": false
+    },
+    "withdraw_ops": {
+      ".read": false,
+      ".write": false
+    },
+    "pro_ops": {
+      ".read": false,
+      ".write": false
+    },
+    "purchases": {
+      ".read": false,
+      ".write": false
+    },
+    "offers": {
+      ".read": false,
+      ".write": false
+    },
+    "post_negotiation": {
+      ".read": false,
+      ".write": false
+    },
+    "admins_status": {
+      ".read": false,
+      ".write": false
+    },
+    "support_requests": {
+      ".read": "auth != null && root.child('admins').child(auth.uid).child('role').exists()",
+      "$reqId": {
+        ".write": "auth != null && !data.exists() && newData.child('uid').val() == auth.uid && newData.child('status').val() == 'open'",
+        ".validate": "newData.hasChildren(['uid','createdAt','status']) && newData.child('uid').val() == auth.uid && newData.child('createdAt').val() > 0 && newData.child('status').val() == 'open' && newData.parent().parent().child('cooldowns').child(auth.uid).child('support').child('id').val() == $reqId && newData.parent().parent().child('cooldowns').child(auth.uid).child('support').child('at').val() == now",
+        "message": {
+          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 1000)"
+        },
+        "reason": {
+          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 300)"
+        },
+        "$other": {
+          ".validate": false
+        },
+        "uid": {
+          ".validate": "newData.val() != null"
+        },
+        "createdAt": {
+          ".validate": "newData.val() != null"
+        },
+        "status": {
+          ".validate": "newData.val() != null"
+        },
+        "email": {
+          ".validate": "newData.val() != null"
+        },
+        "name": {
+          ".validate": "newData.val() != null"
+        }
+      }
+    },
+    "user_notifications": {
+      "$uid": {
+        ".read": "auth != null && auth.uid == $uid",
+        "seen": {
+          ".write": "auth != null && auth.uid == $uid",
+          "$nid": {
+            ".validate": "newData.isNumber() && newData.val() > 0"
+          }
+        }
+      }
+    },
+    "cooldowns": {
+      "$uid": {
+        "post": {
+          ".write": "auth != null && auth.uid == $uid && newData.exists()",
+          ".validate": "newData.child('at').val() == now && newData.child('id').isString() && (!data.exists() || now - data.child('at').val() > 60000)"
+        },
+        "msg": {
+          ".write": "auth != null && auth.uid == $uid && newData.exists()",
+          ".validate": "newData.child('at').val() == now && newData.child('id').isString() && (!data.exists() || now - data.child('at').val() > 1000)"
+        },
+        "support": {
+          ".write": "auth != null && auth.uid == $uid && newData.exists()",
+          ".validate": "newData.child('at').val() == now && newData.child('id').isString() && (!data.exists() || now - data.child('at').val() > 300000)"
+        }
+      }
+    }
+  }
+}
