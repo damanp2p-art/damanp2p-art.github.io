@@ -2570,7 +2570,7 @@ async function runCron(env) {
     ["cleanup_uploads", cronCleanupUploads], ["cleanup_idempotency", cronCleanupIdempotency], ["cleanup_rate_limits", cronCleanupRateLimits],
     ["cleanup_post_views", cronCleanupPostViews], ["resync_expired_pro", cronResyncExpiredPro], ["unban", cronUnban]
   ];
-  const turn = upkeep[Math.floor(Date.now() / 60000) % upkeep.length];
+  const turn = upkeep[Math.floor(Date.now() / 300000) % upkeep.length];
   const failed = [];
   for (const [name, fn] of [turn, ["resume_settlements", cronResume], ["auto_release", cronAutoRelease]]) {
     try { await fn(env); } catch (e) { console.error(`[cron ${name}]`, e); failed.push(name); }
