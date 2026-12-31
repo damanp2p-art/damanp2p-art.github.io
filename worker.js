@@ -2688,16 +2688,16 @@ async function trackSignup(env, request, uid) {
 async function cfStats(env) {
   if (!env.CF_ANALYTICS_TOKEN) return null;
   const since = new Date().toISOString().slice(0, 10) + "T00:00:00Z"; /* الحد اليومي يبدأ منتصف الليل UTC */
-  const query = `query($a:String!,$s:Time!){viewer{accounts(filter:{accountTag:$a}){workersInvocationsAdaptive(limit:100,filter:{datetime_geq:$s}){sum{requests errors}quantiles{cpuTimeP99}dimensions{scriptName status}}}}}`;
+  const query = `query($a:String!,$s:Time!){viewer{accounts(filter:{accountTag:$a}){workersInvocationsAdaptive(limit:2000,filter:{datetime_geq:$s}){sum{requests errors}quantiles{cpuTimeP99}dimensions{scriptName status datetimeHour}}}}}`;
   const r = await net(env, "https://api.cloudflare.com/client/v4/graphql", { method: "POST", headers: { Authorization: "Bearer " + env.CF_ANALYTICS_TOKEN, "Content-Type": "application/json" }, body: JSON.stringify({ query, variables: { a: "5bce6ddc11713bd5a3de30ecda693aa7", s: since } }) });
   const d = await r.json();
   const rows = d.data?.viewer?.accounts?.[0]?.workersInvocationsAdaptive;
   if (!rows) return { error: d.errors?.[0]?.message || "analytics_" + r.status };
-  const out = { requests: 0, errors: 0, cpuP99: 0, exceeded: 0 };
+  const out = { requests: 0, errors: 0, cpuP99: 0, exceeded: 0, hours: Array(new Date().getUTCHours() + 1).fill(0) };
   for (const x of rows) {
-    out.requests += x.sum.requests; out.errors += x.sum.errors;
+    out.requests += x.sum.requests; out.hours[new Date(x.dimensions.datetimeHour).getUTCHours()] += x.sum.requests; out.errors += x.sum.errors;
     if (/exceeded/i.test(x.dimensions.status)) out.exceeded += x.sum.requests;
-    if (x.dimensions.scriptName === "daman-api" && x.dimensions.status === "success") out.cpuP99 = x.quantiles.cpuTimeP99 / 1000;
+    if (x.dimensions.scriptName === "daman-api" && x.dimensions.status === "success") out.cpuP99 = Math.max(out.cpuP99, x.quantiles.cpuTimeP99 / 1000);
   }
   return out;
 }
